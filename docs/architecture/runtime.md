@@ -21,13 +21,22 @@ and semantic records such as `run.evidence` and `run.decisions`.
   follows the same pipeline: the request is validated when it is constructed;
   the runtime resolves the run (`run=` or `current_run`) and takes the
   `ExecutionContext` from it; it generates the record's `id` and `timestamp`;
-  it sanitizes `metadata` and other free-form values; and it records the
+  it builds the record from a re-validated, sanitized deep copy of the request,
+  so the record shares no mutable object with it; and it records the
   result through the shared path described below. Execution records
   (nodes, state changes, tools, retrievals, checkpoints, human interactions)
   are added to the `Execution` and emitted as events, unless the
   [capture policy](../guide/concepts/policies.md#capture-policy) drops them. Semantic
   records (evidence, decisions, memory references) are kept on the run and
   delivered to plugins.
+- **`record_artifact(artifact, run=...)`** is the one recording method that
+  takes a canonical model instead of a request model. It accepts only an
+  `AttributionResult`, `Explanation`, or `PolicyDecision`: complete records
+  already produced by `attribute`, `explain`, or an engine or policy, which
+  have no caller-only subset to separate out. The artifact must belong to the
+  run; the runtime keeps a validated, sanitized copy on the run and delivers it
+  to plugins. Evidence, decisions, and memory references are rejected, because
+  their `record_*` methods own their IDs, timestamps, and context.
 - **`finish_run(run, error, cancelled=..., interrupts=..., pending_nodes=...)`**
   sets the final status, records the exception, the interrupts, or the nodes a
   static breakpoint stopped before, emits the terminal event, and writes the

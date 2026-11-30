@@ -81,11 +81,12 @@ without forking the schema.
 | Events | No | Yes | Yes | No |
 | `ProvenanceLink` | No | Yes | No | No |
 | `Evidence`, `Decision`, `MemoryReference` | Yes | No | No | Yes |
-| `AttributionResult`, `Explanation`, `PolicyDecision` | No; returned to the caller | No | No | Through `record_artifact` |
+| `AttributionResult`, `Explanation`, `PolicyDecision` | Through `record_artifact`; otherwise only returned to the caller | No | No | Through `record_artifact` |
 
 To keep explanations, attributions, or policy decisions, pass them to
-`runtime.record_artifact(...)`, which delivers them to plugins like any other
-semantic record.
+`runtime.record_artifact(...)`, which keeps a sanitized copy on the run and
+delivers it to plugins like any other semantic record. Evidence, decisions,
+and memory references are recorded only through their `record_*` methods.
 
 ## Compatibility
 

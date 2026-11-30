@@ -7,7 +7,7 @@ to an auditor. It takes about five minutes and needs no external services.
 ## Requirements
 
 - Python 3.12 or newer
-- LangGraph 1.x, 1.2.22 or newer, and LangChain Core 1.x, 1.8.2 or newer,
+- LangGraph 1.x, 1.2.24 or newer, and LangChain Core 1.x, 1.8.5 or newer,
   installed automatically by the `langgraph` extra
 
 ## Install
