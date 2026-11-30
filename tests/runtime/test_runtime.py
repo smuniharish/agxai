@@ -3,7 +3,7 @@ import logging
 import threading
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
@@ -2000,6 +2000,69 @@ async def test_run_record_views_are_cached_until_a_record_of_that_kind_arrives()
     assert run.evidence[-1] is more
     assert run.decisions is decisions
     assert len(run.artifacts) == 4
+    await runtime.close()
+
+
+async def test_run_views_stay_consistent_while_records_arrive_from_another_thread() -> None:
+    runtime = XAIRuntime()
+    run = await runtime.start_run()
+    stop = threading.Event()
+    seen: list[list[tuple[Evidence, ...]]] = [[], []]
+
+    def read(views: list[tuple[Evidence, ...]]) -> None:
+        while not stop.is_set():
+            views.append(run.evidence)
+            views.append(cast("tuple[Evidence, ...]", run.artifacts))
+
+    readers = [threading.Thread(target=read, args=(views,)) for views in seen]
+    for reader in readers:
+        reader.start()
+    try:
+        for index in range(200):
+            await runtime.record_evidence(
+                EvidenceInput(evidence_type="rule", summary=str(index)), run=run
+            )
+            await asyncio.sleep(0)
+    finally:
+        stop.set()
+        for reader in readers:
+            reader.join()
+
+    final = run.evidence
+    assert [item.summary for item in final] == [str(index) for index in range(200)]
+    assert run.artifacts == final
+    for views in seen:
+        for kind in (views[::2], views[1::2]):
+            lengths = [len(view) for view in kind]
+            assert lengths == sorted(lengths)
+        assert all(view == final[: len(view)] for view in views)
+    await runtime.close()
+
+
+async def test_records_the_capture_policy_drops_leave_the_run_unchanged() -> None:
+    class DenyTools(CapturePolicy):
+        async def evaluate(self, event) -> PolicyDecision:
+            return PolicyDecision(
+                context=event.context,
+                policy_id="deny",
+                action=PolicyAction.CAPTURE,
+                allowed=not isinstance(event, ToolExecutionEvent),
+            )
+
+    runtime = make_runtime()
+    runtime.register(CapturePolicy, DenyTools())
+    run = await runtime.start_run()
+    evidence = await runtime.record_evidence(EvidenceInput(evidence_type="rule"), run=run)
+    execution, artifacts, kept = run.execution, run.artifacts, run.evidence
+
+    await runtime.record_tool(ToolExecutionInput(tool_name="search"), run=run)
+
+    assert run.execution is execution
+    assert run.artifacts is artifacts
+    assert run.evidence is kept == (evidence,)
+    await runtime.finish_run(run)
+    assert (await executions(runtime))[0].tools == ()
+    assert execution.tools == ()
     await runtime.close()
 
 

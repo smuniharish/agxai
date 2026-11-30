@@ -56,7 +56,8 @@ after construction, and it shares no mutable object with the caller.
 Reading a field therefore returns tuples and read-only mappings; changing one
 raises `TypeError` or `AttributeError`. Serialization returns plain JSON
 (dicts and lists), the JSON schema uses objects and arrays, and requests
-compare equal, hash, copy, and pickle by value.
+compare equal, hash, copy, and pickle by value. The guarantee and its limits
+are described in [Canonical model](../architecture/canonical-model.md).
 
 ## Runs and recorded records
 
