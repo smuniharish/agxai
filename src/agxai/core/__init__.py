@@ -1,5 +1,6 @@
 """Public canonical contracts for agxai."""
 
+from ._frozen import FrozenJson
 from .contracts import (
     AttributionEngine,
     CapturePolicy,
@@ -16,7 +17,6 @@ from .inputs import (
     DecisionInput,
     EvidenceInput,
     ExplanationRequest,
-    FrozenJson,
     HumanInteractionInput,
     MemoryInput,
     NodeExecutionInput,

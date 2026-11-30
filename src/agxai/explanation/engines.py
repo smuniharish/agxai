@@ -36,6 +36,8 @@ if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
     from langchain_core.runnables import Runnable
 
+    from ..core import FrozenJson
+
 _WITHHELD_NOTES = {
     "reasons": "Decision reasons are withheld by policy.",
     "contributing_factors": "Contributing factors are withheld by policy.",
@@ -314,13 +316,13 @@ class _Disclosure:
                 return value
         raise ValueError("no safe disclosure placeholder can be constructed")
 
-    def json_value(self, value: JsonValue) -> JsonValue:
+    def json_value(self, value: JsonValue | FrozenJson) -> JsonValue:
         if isinstance(value, str):
             cleaned = self.text(value)
             return cleaned if cleaned is not None else self.placeholder()
-        if isinstance(value, list):
+        if isinstance(value, list | tuple):
             return [self.json_value(item) for item in value]
-        if isinstance(value, dict):
+        if isinstance(value, Mapping):
             result: dict[str, JsonValue] = {}
             for key, item in value.items():
                 cleaned = self.text(key)
@@ -618,7 +620,7 @@ def _filtered_engine_context(
     if disclosure.denies("execution_status") or not disclosure.safe(str(context.execution.status)):
         raise ValueError("execution status cannot be safely represented for a custom engine")
 
-    def metadata(value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    def metadata(value: Mapping[str, FrozenJson]) -> dict[str, JsonValue]:
         if disclosure.denies("metadata"):
             return {}
         filtered = disclosure.json_value(value)

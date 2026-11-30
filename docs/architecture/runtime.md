@@ -10,9 +10,12 @@ handled.
 ## Runs
 
 A `Run` is the in-memory handle on one execution. Only the runtime changes its
-`Execution` and semantic records; `run.execution`, `run.artifacts`,
-`run.evidence`, and `run.decisions` each return a copy taken when read, and
-every `record_*` method returns a copy of what it recorded.
+`Execution` and semantic records. Records are immutable, so the run shares
+them instead of copying them: every `record_*` method returns the record it
+recorded, `run.artifacts`, `run.evidence`, and `run.decisions` return tuples
+of the recorded records, and `run.execution` returns the current `Execution`.
+A later record produces a new `Execution`, built when the run is next read,
+so reads and records stay cheap however large the run grows.
 
 - **`start_run(config, continuation_of=...)`** builds the `ExecutionContext`
   from a config mapping (`metadata` / `configurable`, compatible with LangChain),

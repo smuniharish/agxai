@@ -10,7 +10,7 @@ same order.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from statistics import fmean
 from typing import TYPE_CHECKING
 
@@ -29,7 +29,9 @@ if TYPE_CHECKING:
 type Rule = Callable[[DecisionFactor, ExplanationContext], float]
 
 
-def _normalize(contributions: list[AttributionContribution]) -> list[AttributionContribution]:
+def _normalize(
+    contributions: Sequence[AttributionContribution],
+) -> Sequence[AttributionContribution]:
     scale = max((abs(item.score) for item in contributions), default=0.0)
     if not scale:
         return contributions

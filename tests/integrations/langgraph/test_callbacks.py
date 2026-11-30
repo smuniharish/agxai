@@ -109,9 +109,9 @@ async def test_only_langgraph_node_runs_are_tracked() -> None:
         await handler.on_retriever_end([], run_id=run_id)
         await handler.on_retriever_error(ValueError("x"), run_id=run_id)
 
-    assert run.execution.nodes == []
-    assert run.execution.tools == []
-    assert run.execution.retrievals == []
+    assert run.execution.nodes == ()
+    assert run.execution.tools == ()
+    assert run.execution.retrievals == ()
 
 
 def test_sync_handler_records_and_propagates_in_fail_closed_mode() -> None:

@@ -58,7 +58,7 @@ async def test_rule_attribution_normalizes_and_handles_missing_decision() -> Non
     empty = await RuleBasedAttribution().attribute(ExplanationContext(execution=record))
 
     assert math.fsum(abs(item.score) for item in normalized.contributions) == pytest.approx(1)
-    assert empty.contributions == []
+    assert empty.contributions == ()
     assert empty.subject_id == record.id
 
 
@@ -128,7 +128,7 @@ async def test_evidence_attribution_falls_back_to_all_evidence_and_deduplicates(
 async def test_evidence_attribution_without_evidence_has_no_confidence() -> None:
     result = await EvidenceAttribution().attribute(ExplanationContext(execution=execution()))
 
-    assert result.contributions == []
+    assert result.contributions == ()
     assert result.confidence is None
 
 

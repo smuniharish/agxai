@@ -1,6 +1,7 @@
 """Capture across LangGraph features: map-reduce, the functional API, caching, and more."""
 
 import operator
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -44,10 +45,10 @@ async def test_send_fan_out_records_every_mapped_task() -> None:
     assert nodes(run) == [("square", "completed")] * 3
     assert all(node.attempt == 1 for node in run.execution.nodes)
     assert sorted(
-        str(change.after)
+        change.after
         for transition in run.execution.state_transitions
         for change in transition.changes
-    ) == ["[1]", "[4]", "[9]"]
+    ) == [(1,), (4,), (9,)]
 
 
 async def test_functional_api_tasks_and_entrypoints_are_recorded() -> None:
@@ -102,7 +103,7 @@ async def test_node_cache_hits_are_not_recorded_as_executions() -> None:
     assert first == cached == {"items": [1], "results": [1]}
     assert len(calls) == 1
     assert nodes(computed) == [("expensive", "completed")]
-    assert hit.execution.nodes == hit.execution.state_transitions == []
+    assert hit.execution.nodes == hit.execution.state_transitions == ()
     assert hit.execution.status is ExecutionStatus.COMPLETED
 
 
@@ -190,10 +191,10 @@ async def test_messages_state_records_the_messages_a_node_wrote() -> None:
 
     ((change,),) = [transition.changes for transition in runs[0].execution.state_transitions]
     assert change.path == "messages"
-    assert isinstance(change.before, list)
-    assert isinstance(change.after, list)
-    assert [item["id"] for item in change.before if isinstance(item, dict)] == ["h-1"]
-    assert [item["id"] for item in change.after if isinstance(item, dict)] == ["ai-1"]
+    assert isinstance(change.before, tuple)
+    assert isinstance(change.after, tuple)
+    assert [item["id"] for item in change.before if isinstance(item, Mapping)] == ["h-1"]
+    assert [item["id"] for item in change.after if isinstance(item, Mapping)] == ["ai-1"]
 
 
 @pytest.mark.parametrize("durability", ["exit", "async", "sync"])

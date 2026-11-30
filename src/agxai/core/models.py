@@ -1,23 +1,36 @@
 """Versioned canonical models for framework-neutral agent explainability.
 
-Every model is a Pydantic v2 model with ``extra="forbid"``, assignment
-validation, timezone-aware timestamps, and finite floats, and carries a
-``schema_version`` so serialized payloads are self-describing contracts.
+Every model is a Pydantic v2 model with ``extra="forbid"``, timezone-aware
+timestamps, and finite floats, and carries a ``schema_version`` so serialized
+payloads are self-describing contracts.
+
+Records are deeply immutable values. Fields cannot be reassigned; collections
+are tuples (frozensets for policy field sets); and ``metadata``, state values,
+and factor values are `FrozenJson`, whose objects are read-only mappings and
+whose arrays are tuples. A record can therefore be shared without copying.
+Derive a changed record with ``model_copy(update=...)``. Serialization returns
+plain JSON: dicts and lists.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, field_serializer
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_serializer
+
+from ._frozen import FrozenDict, FrozenMapping, FrozenValue
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 SCHEMA_VERSION = "2.0.0"
 
 type EntityId = UUID | str
-type Metadata = dict[str, JsonValue]
+Metadata = FrozenMapping
+"""Free-form JSON fields, held as a read-only mapping."""
 
 
 def utc_now() -> datetime:
@@ -125,9 +138,24 @@ class PolicyAction(StrEnum):
 class CanonicalModel(BaseModel):
     """Base class for every versioned public contract."""
 
-    model_config = ConfigDict(extra="forbid", validate_assignment=True, allow_inf_nan=False)
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
     schema_version: Literal["2.0.0"] = SCHEMA_VERSION
+
+    def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
+        """Return the record with ``update`` applied, validated like a new record.
+
+        Unlike `BaseModel.model_copy`, updated values are validated, so the
+        result is as valid and deeply immutable as the original, and unknown
+        fields are rejected. Records are immutable, so a copy is never needed
+        to protect one: ``deep`` has no effect, and without ``update`` the
+        record itself is returned.
+        """
+        del deep
+        if not update:
+            return self
+        values = {name: getattr(self, name) for name in type(self).model_fields}
+        return self.model_validate({**values, **update})
 
 
 class IdentifiedModel(CanonicalModel):
@@ -147,7 +175,7 @@ class ExecutionContext(CanonicalModel):
     thread_id: str | None = None
     trace_id: str | None = None
     checkpoint_id: str | None = None
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class ProvenanceLink(IdentifiedModel):
@@ -161,7 +189,7 @@ class ProvenanceLink(IdentifiedModel):
     target_id: EntityId
     relation: Annotated[str, Field(min_length=1)]
     context: ExecutionContext
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class EvidenceReference(CanonicalModel):
@@ -177,7 +205,7 @@ class SourceReference(CanonicalModel):
     source_id: EntityId
     source_type: str
     uri: str | None = None
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class Evidence(IdentifiedModel):
@@ -190,15 +218,15 @@ class Evidence(IdentifiedModel):
     source: SourceReference | None = None
     confidence: float | None = Field(default=None, ge=0, le=1)
     quality: float | None = Field(default=None, ge=0, le=1)
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class StateChange(CanonicalModel):
     """One changed state key: its value before and after a node ran."""
 
     path: str
-    before: JsonValue = None
-    after: JsonValue = None
+    before: FrozenValue = None
+    after: FrozenValue = None
 
 
 class StateTransition(IdentifiedModel):
@@ -206,9 +234,9 @@ class StateTransition(IdentifiedModel):
 
     context: ExecutionContext
     node_id: str
-    changes: list[StateChange] = Field(default_factory=list)
+    changes: tuple[StateChange, ...] = ()
     capture_mode: CaptureMode = CaptureMode.DELTA
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class NodeExecution(IdentifiedModel):
@@ -221,7 +249,7 @@ class NodeExecution(IdentifiedModel):
     started_at: AwareDatetime
     ended_at: AwareDatetime | None = None
     attempt: int = Field(default=1, ge=1)
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class ToolExecution(IdentifiedModel):
@@ -235,7 +263,7 @@ class ToolExecution(IdentifiedModel):
     input_reference: str | None = None
     output_reference: str | None = None
     latency_ms: float | None = Field(default=None, ge=0)
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class RetrievedDocument(CanonicalModel):
@@ -247,7 +275,7 @@ class RetrievedDocument(CanonicalModel):
     score: float | None = None
     selected: bool = True
     content_reference: str | None = None
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class RetrievalExecution(IdentifiedModel):
@@ -256,9 +284,9 @@ class RetrievalExecution(IdentifiedModel):
     context: ExecutionContext
     retriever_id: str
     query_reference: str | None = None
-    documents: list[RetrievedDocument] = Field(default_factory=list)
+    documents: tuple[RetrievedDocument, ...] = ()
     reranker: str | None = None
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class MemoryReference(IdentifiedModel):
@@ -270,7 +298,7 @@ class MemoryReference(IdentifiedModel):
     namespace: str | None = None
     content_reference: str | None = None
     private: bool = True
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class CheckpointReference(IdentifiedModel):
@@ -280,7 +308,7 @@ class CheckpointReference(IdentifiedModel):
     checkpoint_id: str
     parent_checkpoint_id: str | None = None
     restored: bool = False
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class HumanInteraction(IdentifiedModel):
@@ -291,7 +319,7 @@ class HumanInteraction(IdentifiedModel):
     actor_reference: str | None = None
     request_reference: str | None = None
     response_reference: str | None = None
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class ExceptionEvent(IdentifiedModel):
@@ -300,17 +328,17 @@ class ExceptionEvent(IdentifiedModel):
     context: ExecutionContext
     exception_type: str
     message: str
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class DecisionFactor(CanonicalModel):
     """A named, optionally weighted input to a decision."""
 
     name: str
-    value: JsonValue = None
-    evidence_ids: list[UUID] = Field(default_factory=list)
+    value: FrozenValue = None
+    evidence_ids: tuple[UUID, ...] = ()
     weight: float | None = None
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class Decision(IdentifiedModel):
@@ -319,14 +347,14 @@ class Decision(IdentifiedModel):
     context: ExecutionContext
     decision_type: DecisionType | str
     selected_action: str
-    candidate_actions: list[str] = Field(default_factory=list)
-    evidence_ids: list[UUID] = Field(default_factory=list)
-    provenance_ids: list[UUID] = Field(default_factory=list)
-    factors: list[DecisionFactor] = Field(default_factory=list)
-    policy_references: list[str] = Field(default_factory=list)
+    candidate_actions: tuple[str, ...] = ()
+    evidence_ids: tuple[UUID, ...] = ()
+    provenance_ids: tuple[UUID, ...] = ()
+    factors: tuple[DecisionFactor, ...] = ()
+    policy_references: tuple[str, ...] = ()
     confidence: float | None = Field(default=None, ge=0, le=1)
     uncertainty: float | None = Field(default=None, ge=0, le=1)
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class AttributionContribution(CanonicalModel):
@@ -336,9 +364,9 @@ class AttributionContribution(CanonicalModel):
     factor_type: str
     score: float
     label: str | None = None
-    evidence_ids: list[UUID] = Field(default_factory=list)
+    evidence_ids: tuple[UUID, ...] = ()
     rationale: str | None = None
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class AttributionResult(IdentifiedModel):
@@ -347,10 +375,10 @@ class AttributionResult(IdentifiedModel):
     context: ExecutionContext
     subject_id: EntityId
     method: str
-    contributions: list[AttributionContribution] = Field(default_factory=list)
+    contributions: tuple[AttributionContribution, ...] = ()
     normalized: bool = False
     confidence: float | None = Field(default=None, ge=0, le=1)
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class PolicyDecision(IdentifiedModel):
@@ -373,13 +401,13 @@ class PolicyDecision(IdentifiedModel):
     allowed: bool
     audience: Audience | str | None = None
     reason: str | None = None
-    allowed_fields: set[str] = Field(default_factory=set)
-    denied_fields: set[str] = Field(default_factory=set)
+    allowed_fields: frozenset[str] = frozenset()
+    denied_fields: frozenset[str] = frozenset()
     withhold_related: bool = True
-    metadata: Metadata = Field(default_factory=dict)
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
     @field_serializer("allowed_fields", "denied_fields")
-    def _serialize_field_set(self, value: set[str]) -> list[str]:
+    def _serialize_field_set(self, value: frozenset[str]) -> list[str]:
         return sorted(value)
 
 
@@ -388,9 +416,9 @@ class ExplanationContext(CanonicalModel):
 
     execution: Execution
     decision: Decision | None = None
-    evidence: list[Evidence] = Field(default_factory=list)
+    evidence: tuple[Evidence, ...] = ()
     attribution: AttributionResult | None = None
-    policies: list[PolicyDecision] = Field(default_factory=list)
+    policies: tuple[PolicyDecision, ...] = ()
     audience: Audience | str = Audience.DEVELOPER
 
 
@@ -400,11 +428,11 @@ class Explanation(IdentifiedModel):
     context: ExecutionContext
     audience: Audience | str
     summary: Annotated[str, Field(min_length=1)]
-    reasons: list[str] = Field(default_factory=list)
-    supporting_evidence: list[EvidenceReference] = Field(default_factory=list)
-    contributing_factors: list[AttributionContribution] = Field(default_factory=list)
-    disclosure: list[str] = Field(default_factory=list)
-    metadata: Metadata = Field(default_factory=dict)
+    reasons: tuple[str, ...] = ()
+    supporting_evidence: tuple[EvidenceReference, ...] = ()
+    contributing_factors: tuple[AttributionContribution, ...] = ()
+    disclosure: tuple[str, ...] = ()
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class Execution(IdentifiedModel):
@@ -420,15 +448,15 @@ class Execution(IdentifiedModel):
     started_at: AwareDatetime
     ended_at: AwareDatetime | None = None
     continuation_of: UUID | None = None
-    nodes: list[NodeExecution] = Field(default_factory=list)
-    state_transitions: list[StateTransition] = Field(default_factory=list)
-    tools: list[ToolExecution] = Field(default_factory=list)
-    retrievals: list[RetrievalExecution] = Field(default_factory=list)
-    memory: list[MemoryReference] = Field(default_factory=list)
-    checkpoints: list[CheckpointReference] = Field(default_factory=list)
-    human_interactions: list[HumanInteraction] = Field(default_factory=list)
-    exceptions: list[ExceptionEvent] = Field(default_factory=list)
-    metadata: Metadata = Field(default_factory=dict)
+    nodes: tuple[NodeExecution, ...] = ()
+    state_transitions: tuple[StateTransition, ...] = ()
+    tools: tuple[ToolExecution, ...] = ()
+    retrievals: tuple[RetrievalExecution, ...] = ()
+    memory: tuple[MemoryReference, ...] = ()
+    checkpoints: tuple[CheckpointReference, ...] = ()
+    human_interactions: tuple[HumanInteraction, ...] = ()
+    exceptions: tuple[ExceptionEvent, ...] = ()
+    metadata: Metadata = Field(default_factory=FrozenDict)
 
 
 class XAIEvent(IdentifiedModel):

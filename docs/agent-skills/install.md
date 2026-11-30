@@ -117,7 +117,7 @@ skills, so you can leave them out.
     python scripts/check_store.py store_template:TableProvenanceStore --path assets
     ```
 
-    The last line is `All 11 promises hold.`
+    The last line is `All 10 promises hold.`
 
 ## Update
 

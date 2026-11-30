@@ -70,7 +70,7 @@ async def test_live_model_never_sees_or_returns_withheld_decision_details() -> N
     openai = pytest.importorskip("openai")
     from langchain_core.runnables import RunnableLambda
 
-    from tests.helpers import context, explanation_context
+    from tests.helpers import context, evolve, explanation_context
 
     secret_action = "RESTRICTED_ACTION_73819"
     secret_type = "covert_routing_5521"
@@ -83,12 +83,13 @@ async def test_live_model_never_sees_or_returns_withheld_decision_details() -> N
         denied_fields={"selected_action", "decision_type", "candidate_actions"},
         withhold_related=False,
     )
-    context_ = explanation_context(audience="end_user", policies=[policy])
-    assert context_.decision is not None
-    context_.decision.selected_action = secret_action
-    context_.decision.decision_type = secret_type
-    context_.decision.candidate_actions = ["OTHER", secret_action]
-    context_.evidence[1].summary = injection
+    context_ = evolve(
+        explanation_context(audience="end_user", policies=[policy]),
+        decision__selected_action=secret_action,
+        decision__decision_type=secret_type,
+        decision__candidate_actions=("OTHER", secret_action),
+        evidence__1__summary=injection,
+    )
     prompts: list[str] = []
     replies: list[str] = []
 

@@ -81,7 +81,7 @@ async def test_a_checkpointed_run_records_the_last_checkpoint_it_wrote() -> None
     assert snapshot.metadata[RUN_ID_METADATA_KEY] == str(run.run_id)
     assert run.execution.status is ExecutionStatus.COMPLETED
     assert run.execution.continuation_of is None
-    assert (await executions(runtime))[0].checkpoints == [checkpoint]
+    assert (await executions(runtime))[0].checkpoints == (checkpoint,)
     assert [event.checkpoint for event in await stored(runtime, item_type=CheckpointEvent)] == [
         checkpoint
     ]
@@ -101,7 +101,7 @@ async def test_a_run_that_writes_no_checkpoint_records_only_where_it_resumed() -
     assert [(item.checkpoint_id, item.restored) for item in again.execution.checkpoints] == [
         (written.checkpoint_id, True)
     ]
-    assert again.execution.human_interactions == []
+    assert again.execution.human_interactions == ()
     assert again.execution.status is ExecutionStatus.COMPLETED
 
 
@@ -233,15 +233,15 @@ async def test_static_breakpoints_pause_and_continue_runs() -> None:
     (pause,) = paused.execution.human_interactions
     assert paused.execution.status is ExecutionStatus.INTERRUPTED
     assert pause.interaction_type is HumanInteractionType.INTERRUPT
-    assert pause.metadata == {"pending_nodes": ["b"]}
+    assert pause.metadata == {"pending_nodes": ("b",)}
     (resume,) = continued.execution.human_interactions
     assert resume.interaction_type is HumanInteractionType.RESUME
-    assert resume.metadata == {"pending_nodes": ["b"]}
+    assert resume.metadata == {"pending_nodes": ("b",)}
     assert continued.execution.continuation_of == paused.run_id
     assert continued.execution.status is ExecutionStatus.COMPLETED
     assert (await graph.aget_state(thread("breakpoint"))).values == {"count": 3}
     assert paused_after.execution.status is ExecutionStatus.INTERRUPTED
-    assert paused_after.execution.human_interactions[0].metadata == {"pending_nodes": ["b"]}
+    assert paused_after.execution.human_interactions[0].metadata == {"pending_nodes": ("b",)}
 
 
 class Votes(TypedDict, total=False):
@@ -413,7 +413,7 @@ async def test_a_failed_run_can_be_retried_from_its_checkpoint() -> None:
     assert retried.execution.continuation_of == failed.run_id
     assert retried.execution.checkpoints[0].restored
     assert retried.execution.checkpoints[0].checkpoint_id == failed_checkpoint.checkpoint_id
-    assert retried.execution.human_interactions == []
+    assert retried.execution.human_interactions == ()
     assert retried.execution.status is ExecutionStatus.COMPLETED
     assert (await graph.aget_state(thread("retry"))).values == {"count": 3}
 
@@ -434,7 +434,7 @@ async def test_time_travel_restores_the_named_checkpoint() -> None:
     assert replay.execution.continuation_of == original.run_id
     assert replay.execution.checkpoints[0].restored
     assert replay.execution.checkpoints[0].checkpoint_id == checkpoint_id(before_b.config)
-    assert replay.execution.human_interactions == []
+    assert replay.execution.human_interactions == ()
     assert replay.execution.context.checkpoint_id == checkpoint_id(before_b.config)
 
 
@@ -520,7 +520,7 @@ async def test_state_is_read_only_for_checkpointed_threads(
 
     assert reads.calls == 0
     assert [run.execution.status for run in runs] == [ExecutionStatus.COMPLETED] * 2
-    assert all(run.execution.checkpoints == [] for run in runs)
+    assert all(run.execution.checkpoints == () for run in runs)
 
 
 async def test_a_checkpointed_graph_without_a_thread_is_not_read(monkeypatch) -> None:
@@ -550,7 +550,7 @@ async def test_interrupts_are_recorded_without_checkpoint_capture(monkeypatch) -
     assert kinds(paused) == [HumanInteractionType.INTERRUPT]
     assert kinds(resumed) == [HumanInteractionType.RESUME]
     assert resumed.execution.continuation_of is None
-    assert paused.execution.checkpoints == resumed.execution.checkpoints == []
+    assert paused.execution.checkpoints == resumed.execution.checkpoints == ()
 
 
 async def test_a_cancelled_stream_does_not_read_state(monkeypatch) -> None:
@@ -582,7 +582,7 @@ async def test_failed_state_reads_are_recorded_in_fail_open_mode(monkeypatch) ->
     assert paused.execution.status is ExecutionStatus.INTERRUPTED
     assert resumed.execution.status is ExecutionStatus.COMPLETED
     assert resumed.execution.continuation_of is None
-    assert paused.execution.checkpoints == resumed.execution.checkpoints == []
+    assert paused.execution.checkpoints == resumed.execution.checkpoints == ()
 
 
 async def test_failed_state_reads_raise_after_the_run_is_recorded_in_fail_closed_mode(

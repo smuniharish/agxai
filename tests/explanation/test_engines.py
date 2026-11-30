@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -43,7 +44,7 @@ from agxai.explanation.engines import (
     _filtered_engine_context,
 )
 from tests.fakes import scripted_model
-from tests.helpers import context, execution, explanation_context
+from tests.helpers import context, evolve, execution, explanation_context
 
 SECTIONS = ("reasons", "contributing_factors", "supporting_evidence")
 APPROVED_SUMMARY = "The routing decision selected 'HUMAN_REVIEW'."
@@ -83,24 +84,42 @@ def with_attribution(context_: ExplanationContext) -> ExplanationContext:
     return context_.model_copy(update={"attribution": attribution})
 
 
+def with_shared_context(context_: ExplanationContext, **changes: object) -> ExplanationContext:
+    """Apply ``changes`` to the execution context shared by every record in ``context_``."""
+    ctx = evolve(context_.execution.context, **changes)
+
+    def move(record: Any) -> Any:
+        return None if record is None else record.model_copy(update={"context": ctx})
+
+    return context_.model_copy(
+        update={
+            "execution": move(context_.execution),
+            "decision": move(context_.decision),
+            "attribution": move(context_.attribution),
+            "evidence": tuple(move(item) for item in context_.evidence),
+            "policies": tuple(move(policy) for policy in context_.policies),
+        }
+    )
+
+
 async def test_structured_explanation_renders_decision_facts() -> None:
     result = await StructuredExplanationEngine().explain(with_attribution(explanation_context()))
 
     assert result.summary == "The routing decision selected 'HUMAN_REVIEW'."
-    assert result.reasons == [
+    assert result.reasons == (
         "Selected action: HUMAN_REVIEW.",
         "Alternatives considered: AUTO_APPROVE.",
         "Factor risk was 0.91.",
         "Factor threshold was 0.8.",
         "Decision confidence: 0.9.",
-    ]
+    )
     assert [item.factor_id for item in result.contributing_factors] == [
         "negative",
         "large",
         "small",
     ]
     assert len(result.supporting_evidence) == 2
-    assert result.disclosure == []
+    assert result.disclosure == ()
     assert result.metadata == {"engine": "structured"}
 
 
@@ -116,7 +135,7 @@ async def test_summary_for_custom_decisions_and_missing_decisions() -> None:
 
     assert with_custom.summary == "The decision selected 'ship'."
     assert without.summary == "No decision was recorded for this execution (status: failed)."
-    assert without.reasons == ["No decision was recorded."]
+    assert without.reasons == ("No decision was recorded.",)
 
 
 @pytest.mark.parametrize("field", SECTIONS)
@@ -125,7 +144,7 @@ async def test_each_section_can_be_withheld(field: str) -> None:
         with_attribution(explanation_context(policies=[deny(field, reason="Customer view.")]))
     )
 
-    assert getattr(result, field) == []
+    assert getattr(result, field) == ()
     assert result.disclosure[-1] == "Customer view."
     assert any("withheld by policy" in note for note in result.disclosure)
     for other in set(SECTIONS) - {field}:
@@ -137,9 +156,9 @@ async def test_denied_exposure_withholds_every_section_without_false_claims() ->
         with_attribution(explanation_context(policies=[deny(allowed=False), deny("reasons")]))
     )
 
-    assert result.reasons == result.contributing_factors == result.supporting_evidence == []
+    assert result.reasons == result.contributing_factors == result.supporting_evidence == ()
     assert "No decision" not in " ".join(result.reasons + result.disclosure)
-    assert result.disclosure == []
+    assert result.disclosure == ()
     assert "HUMAN_REVIEW" not in result.summary
 
 
@@ -148,11 +167,11 @@ async def test_withholding_contributing_factors_also_removes_factor_values_from_
         explanation_context(policies=[deny("contributing_factors")])
     )
 
-    assert result.reasons == [
+    assert result.reasons == (
         "Selected action: HUMAN_REVIEW.",
         "Alternatives considered: AUTO_APPROVE.",
         "Decision confidence: 0.9.",
-    ]
+    )
 
 
 async def test_allowed_fields_act_as_an_allowlist() -> None:
@@ -174,17 +193,17 @@ async def test_allowed_fields_act_as_an_allowlist() -> None:
         )
     )
 
-    assert result.reasons == [
+    assert result.reasons == (
         "Selected action: HUMAN_REVIEW.",
         "Alternatives considered: AUTO_APPROVE.",
         "Decision confidence: 0.9.",
-    ]
-    assert result.contributing_factors == result.supporting_evidence == []
-    assert result.disclosure == [
+    )
+    assert result.contributing_factors == result.supporting_evidence == ()
+    assert result.disclosure == (
         "Contributing factors are withheld by policy.",
         "Supporting evidence is withheld by policy.",
         "Additional explanation details are withheld by policy.",
-    ]
+    )
 
 
 async def test_non_exposure_policies_are_ignored() -> None:
@@ -199,7 +218,7 @@ async def test_non_exposure_policies_are_ignored() -> None:
     result = await StructuredExplanationEngine().explain(explanation_context(policies=[capture]))
 
     assert result.reasons
-    assert result.disclosure == []
+    assert result.disclosure == ()
 
 
 async def test_explanation_rejects_a_policy_from_another_run() -> None:
@@ -229,11 +248,11 @@ async def test_disclosure_always_explains_every_withheld_section(
     withheld = set(SECTIONS) if not allowed else denied | not_allowlisted
     for field in SECTIONS:
         if field in withheld:
-            assert getattr(result, field) == []
+            assert getattr(result, field) == ()
         elif not allow_only:
             assert getattr(result, field)
     if not allowed or allow_only:
-        assert result.disclosure == []
+        assert result.disclosure == ()
     else:
         assert len(result.disclosure) == len(withheld) == len(set(result.disclosure))
     if "contributing_factors" in withheld:
@@ -275,7 +294,7 @@ async def test_llm_engine_accepts_supported_response_shapes(response: object) ->
     result = await engine.explain(explanation_context())
 
     assert result.summary == APPROVED_SUMMARY
-    assert result.reasons == [APPROVED_REASON]
+    assert result.reasons == (APPROVED_REASON,)
     assert result.metadata == {"engine": "llm", "validated": True}
 
 
@@ -329,11 +348,11 @@ async def test_llm_never_accepts_generated_disclosure_or_withheld_reasons() -> N
     )
 
     result = await safe.explain(context_)
-    assert result.reasons == []
-    assert result.disclosure == [
+    assert result.reasons == ()
+    assert result.disclosure == (
         "Decision reasons are withheld by policy.",
         "Policy.",
-    ]
+    )
 
 
 async def test_llm_prompt_contains_only_permitted_facts() -> None:
@@ -347,8 +366,7 @@ async def test_llm_prompt_contains_only_permitted_facts() -> None:
         )
 
     engine = LLMExplanationEngine(RunnableLambda(capture), enabled=True)
-    context_ = explanation_context()
-    context_.evidence[0].summary = "EVIDENCE_NOT_NEEDED_BY_MODEL"
+    context_ = evolve(explanation_context(), evidence__0__summary="EVIDENCE_NOT_NEEDED_BY_MODEL")
     result = await engine.explain(context_)
     await engine.explain(explanation_context(policies=[deny("reasons", "supporting_evidence")]))
     await engine.explain(explanation_context(policies=[deny("contributing_factors")]))
@@ -415,7 +433,7 @@ async def test_llm_engine_explains_a_recorded_decision_through_a_chat_model() ->
 
     assert explanation.metadata == {"engine": "llm", "validated": True}
     assert explanation.summary == APPROVED_SUMMARY
-    assert explanation.reasons == ["Factor fraud_risk_score was 0.91."]
+    assert explanation.reasons == ("Factor fraud_risk_score was 0.91.",)
 
 
 @pytest.mark.parametrize("audience", ["end_user", "developer", "operator", "administrative"])
@@ -476,7 +494,7 @@ async def test_denied_decision_fields_are_not_disclosed_indirectly(
     context_ = explanation_context(policies=[deny(field)])
     if field == "confidence":
         assert context_.decision is not None
-        context_.decision.confidence = 0.87654321
+        context_ = evolve(context_, decision__confidence=0.87654321)
         forbidden = "0.87654321"
     result = await StructuredExplanationEngine().explain(context_)
 
@@ -509,12 +527,15 @@ async def test_encoded_denied_action_is_removed_from_partial_explanations(
     )
     assert context_.decision is not None
     assert context_.attribution is not None
-    context_.decision.decision_type = encoded
-    context_.attribution.contributions[0].label = encoded
-    context_.attribution.contributions[0].rationale = encoded
-    context_.decision.factors = [DecisionFactor(name="note", value=encoded)]
-    context_.execution.context.metadata["note"] = encoded
-    context_.evidence[0].summary = encoded
+    context_ = evolve(
+        context_,
+        decision__decision_type=encoded,
+        attribution__contributions__0__label=encoded,
+        attribution__contributions__0__rationale=encoded,
+        decision__factors=(DecisionFactor(name="note", value=encoded),),
+        evidence__0__summary=encoded,
+    )
+    context_ = with_shared_context(context_, metadata__note=encoded)
     prompts: list[str] = []
 
     def respond(prompt: str) -> str:
@@ -549,8 +570,9 @@ async def test_encoded_denied_action_is_removed_from_partial_explanations(
     [r"\Uffffffff", "////////", "deadbee", "43686f73ff", "a" * 7, "VISIBLE_OTHER_ACTION"],
 )
 async def test_invalid_encoding_and_short_unrelated_text_are_preserved(text: str) -> None:
-    context_ = explanation_context(policies=[deny("selected_action")])
-    context_.execution.context.metadata["note"] = text
+    context_ = with_shared_context(
+        explanation_context(policies=[deny("selected_action")]), metadata__note=text
+    )
 
     result = await StructuredExplanationEngine().explain(context_)
 
@@ -562,9 +584,9 @@ async def test_excessive_disclosure_text_fails_before_calling_model(restricted: 
     context_ = explanation_context(policies=[deny("selected_action")])
     assert context_.decision is not None
     if restricted:
-        context_.decision.selected_action = "x" * 65537
+        context_ = evolve(context_, decision__selected_action="x" * 65537)
     else:
-        context_.execution.context.metadata["note"] = "x" * 65537
+        context_ = with_shared_context(context_, metadata__note="x" * 65537)
     calls = []
 
     def respond(prompt: str) -> str:
@@ -592,11 +614,12 @@ async def test_denied_input_details_do_not_reappear_in_output_or_model_prompt(
     policy = deny(field, reason=secret if field == "disclosure" else None)
     context_ = explanation_context(policies=[policy])
     assert context_.decision is not None
-    context_.decision.selected_action = f"action-{secret}"
+    context_ = evolve(context_, decision__selected_action=f"action-{secret}")
+    assert context_.decision is not None
     if field == "context":
-        context_.execution.context.tenant_id = secret
+        context_ = with_shared_context(context_, tenant_id=secret)
     elif field == "attribution":
-        context_.attribution = AttributionResult(
+        attribution = AttributionResult(
             context=context_.execution.context,
             subject_id=context_.decision.id,
             method="test",
@@ -606,8 +629,9 @@ async def test_denied_input_details_do_not_reappear_in_output_or_model_prompt(
                 )
             ],
         )
+        context_ = evolve(context_, attribution=attribution)
     elif field == "supporting_evidence":
-        context_.evidence[0].evidence_type = secret
+        context_ = evolve(context_, evidence__0__evidence_type=secret)
     prompts: list[str] = []
 
     def respond(prompt: str) -> str:
@@ -625,7 +649,7 @@ async def test_denied_input_details_do_not_reappear_in_output_or_model_prompt(
 async def test_engine_metadata_does_not_repeat_a_denied_action(kind: str) -> None:
     context_ = explanation_context(policies=[deny("selected_action")])
     assert context_.decision is not None
-    context_.decision.selected_action = kind
+    context_ = evolve(context_, decision__selected_action=kind)
 
     def respond(prompt: str) -> str:
         payload = json.loads(prompt)
@@ -638,15 +662,14 @@ async def test_engine_metadata_does_not_repeat_a_denied_action(kind: str) -> Non
     )
     result = await engine.explain(context_)
 
-    assert kind not in json.dumps(result.metadata)
+    assert kind not in json.dumps(result.model_dump(mode="json")["metadata"])
 
 
 async def test_denied_evidence_reference_from_attribution_cannot_leak_indirectly() -> None:
     context_ = explanation_context(policies=[deny("supporting_evidence")])
     assert context_.decision is not None
     hidden_id = uuid4()
-    context_.decision.selected_action = f"action-{hidden_id}"
-    context_.attribution = AttributionResult(
+    attribution = AttributionResult(
         context=context_.execution.context,
         subject_id=context_.decision.id,
         method="test",
@@ -658,6 +681,9 @@ async def test_denied_evidence_reference_from_attribution_cannot_leak_indirectly
                 evidence_ids=[hidden_id],
             )
         ],
+    )
+    context_ = evolve(
+        context_, decision__selected_action=f"action-{hidden_id}", attribution=attribution
     )
     prompts: list[str] = []
 
@@ -684,18 +710,18 @@ async def test_restricted_nested_details_are_removed_from_other_explanation_text
     }
     context_ = explanation_context(policies=[deny(*fields[source])])
     assert context_.decision is not None
-    context_.decision.selected_action = f"action-{secret}"
+    context_ = evolve(context_, decision__selected_action=f"action-{secret}")
+    assert context_.decision is not None
     if source == "private_memory":
-        context_.execution.memory.append(
-            MemoryReference(
-                context=context_.execution.context,
-                memory_id=secret,
-                operation=MemoryOperation.READ,
-                private=True,
-            )
+        memory = MemoryReference(
+            context=context_.execution.context,
+            memory_id=secret,
+            operation=MemoryOperation.READ,
+            private=True,
         )
+        context_ = evolve(context_, execution__memory=(*context_.execution.memory, memory))
     elif source == "evidence_description":
-        context_.attribution = AttributionResult(
+        attribution = AttributionResult(
             context=context_.execution.context,
             subject_id=context_.decision.id,
             method="test",
@@ -705,8 +731,10 @@ async def test_restricted_nested_details_are_removed_from_other_explanation_text
                 )
             ],
         )
+        context_ = evolve(context_, attribution=attribution)
     else:
-        context_.evidence[0].source = SourceReference(source_id=secret, source_type="document")
+        source_reference = SourceReference(source_id=secret, source_type="document")
+        context_ = evolve(context_, evidence__0__source=source_reference)
     prompts: list[str] = []
 
     def respond(prompt: str) -> str:
@@ -723,7 +751,7 @@ async def test_restricted_nested_details_are_removed_from_other_explanation_text
 async def test_short_denied_context_identifier_does_not_hide_unrelated_word() -> None:
     context_ = explanation_context(policies=[deny("context")])
     assert context_.decision is not None
-    context_.decision.selected_action = "APPROVE"
+    context_ = evolve(context_, decision__selected_action="APPROVE")
 
     result = await StructuredExplanationEngine().explain(context_)
 
@@ -733,8 +761,10 @@ async def test_short_denied_context_identifier_does_not_hide_unrelated_word() ->
 async def test_summary_and_metadata_can_be_withheld_independently() -> None:
     context_ = with_attribution(explanation_context(policies=[deny("summary", "metadata")]))
     assert context_.attribution is not None
-    context_.execution.context.metadata["private_note"] = "metadata-secret"
-    context_.attribution.contributions[0].metadata["private_note"] = "metadata-secret"
+    context_ = evolve(
+        context_, attribution__contributions__0__metadata__private_note="metadata-secret"
+    )
+    context_ = with_shared_context(context_, metadata__private_note="metadata-secret")
 
     result = await StructuredExplanationEngine().explain(context_)
 
@@ -778,8 +808,9 @@ async def test_llm_never_receives_or_returns_denied_action_from_untrusted_output
     secret = "RESTRICTED_ACTION_73819"
     context_ = explanation_context(policies=[deny("selected_action")])
     assert context_.decision is not None
-    context_.decision.selected_action = secret
-    context_.decision.candidate_actions = ["OTHER", secret]
+    context_ = evolve(
+        context_, decision__selected_action=secret, decision__candidate_actions=("OTHER", secret)
+    )
     prompts: list[str] = []
 
     def malicious(prompt: str) -> str:
@@ -848,7 +879,7 @@ async def test_unicode_expansion_beyond_the_disclosure_limit_fails_closed() -> N
     context_ = explanation_context(policies=[deny("selected_action")])
     assert context_.decision is not None
     # Each U+FDFA expands to 18 characters under NFKC normalization.
-    context_.decision.selected_action = "\ufdfa" * 4000
+    context_ = evolve(context_, decision__selected_action="\ufdfa" * 4000)
 
     with pytest.raises(ValueError, match="text size limit"):
         await StructuredExplanationEngine().explain(context_)
@@ -876,8 +907,12 @@ async def test_llm_engine_rejects_unusable_structured_output(
 async def test_llm_prompt_size_is_bounded_before_calling_the_model() -> None:
     context_ = explanation_context()
     assert context_.decision is not None
-    context_.decision.candidate_actions.extend(
-        f"option-{index}-{'a' * 4000}" for index in range(10)
+    context_ = evolve(
+        context_,
+        decision__candidate_actions=(
+            *context_.decision.candidate_actions,
+            *(f"option-{index}-{'a' * 4000}" for index in range(10)),
+        ),
     )
     calls: list[str] = []
 
@@ -894,8 +929,11 @@ async def test_denied_factor_values_are_withheld_from_every_section() -> None:
     secret = "RISK_VALUE_SECRET_17"
     context_ = explanation_context(policies=[deny("factor_values")])
     assert context_.decision is not None
-    context_.decision.factors[0].value = secret
-    context_.decision.candidate_actions.append(secret)
+    context_ = evolve(
+        context_,
+        decision__factors__0__value=secret,
+        decision__candidate_actions=(*context_.decision.candidate_actions, secret),
+    )
 
     result = await StructuredExplanationEngine().explain(context_)
 
@@ -908,8 +946,10 @@ async def test_only_private_memory_identifiers_are_withheld_from_other_text() ->
     context_ = explanation_context()
     assert context_.decision is not None
     ctx = context_.execution.context
-    context_.execution.memory.extend(
-        [
+    context_ = evolve(
+        context_,
+        execution__memory=(
+            *context_.execution.memory,
             MemoryReference(
                 context=ctx,
                 memory_id="PRIVATE_MEMORY_ID",
@@ -919,9 +959,9 @@ async def test_only_private_memory_identifiers_are_withheld_from_other_text() ->
             MemoryReference(
                 context=ctx, memory_id="AUTO_APPROVE", operation=MemoryOperation.READ, private=False
             ),
-        ]
+        ),
+        decision__candidate_actions=(*context_.decision.candidate_actions, "PRIVATE_MEMORY_ID"),
     )
-    context_.decision.candidate_actions.append("PRIVATE_MEMORY_ID")
 
     result = await StructuredExplanationEngine().explain(context_)
 
@@ -953,8 +993,9 @@ async def test_denied_metadata_is_withheld_from_source_references_without_a_deci
 
 
 async def test_invisible_denied_metadata_does_not_withhold_unrelated_text() -> None:
-    context_ = explanation_context(policies=[deny("metadata")])
-    context_.execution.context.metadata["marker"] = "\u200b"
+    context_ = with_shared_context(
+        explanation_context(policies=[deny("metadata")]), metadata__marker="\u200b"
+    )
 
     result = await StructuredExplanationEngine().explain(context_)
 
@@ -965,8 +1006,11 @@ async def test_invisible_denied_metadata_does_not_withhold_unrelated_text() -> N
 async def test_placeholder_avoids_a_denied_value() -> None:
     context_ = explanation_context(policies=[deny("audience", "selected_action")])
     assert context_.decision is not None
-    context_.decision.selected_action = "withheld"
-    context_.decision.candidate_actions = ["withheld", "AUTO_APPROVE"]
+    context_ = evolve(
+        context_,
+        decision__selected_action="withheld",
+        decision__candidate_actions=("withheld", "AUTO_APPROVE"),
+    )
 
     result = await StructuredExplanationEngine().explain(context_)
 
@@ -979,27 +1023,35 @@ async def test_explanation_fails_closed_when_no_placeholder_is_safe() -> None:
         policies=[deny("audience", "selected_action", "candidate_actions")]
     )
     assert context_.decision is not None
-    context_.decision.selected_action = "withheld"
-    context_.decision.candidate_actions = ["withheld", "*", "?"]
+    context_ = evolve(
+        context_,
+        decision__selected_action="withheld",
+        decision__candidate_actions=("withheld", "*", "?"),
+    )
 
     with pytest.raises(ValueError, match="placeholder"):
         await StructuredExplanationEngine().explain(context_)
 
 
 async def test_denied_values_are_replaced_inside_metadata_lists() -> None:
-    context_ = explanation_context(policies=[deny("selected_action")])
-    context_.execution.context.metadata["routes"] = ["HUMAN_REVIEW", "visible"]
+    context_ = with_shared_context(
+        explanation_context(policies=[deny("selected_action")]),
+        metadata__routes=["HUMAN_REVIEW", "visible"],
+    )
 
     result = await StructuredExplanationEngine().explain(context_)
 
-    assert result.context.metadata["routes"] == ["[withheld]", "visible"]
+    assert result.context.metadata["routes"] == ("[withheld]", "visible")
 
 
 async def test_factor_reason_that_reassembles_a_denied_value_is_dropped() -> None:
     context_ = explanation_context(policies=[deny("selected_action")])
     assert context_.decision is not None
-    context_.decision.selected_action = "riskwas091"
-    context_.decision.candidate_actions = ["AUTO_APPROVE", "riskwas091"]
+    context_ = evolve(
+        context_,
+        decision__selected_action="riskwas091",
+        decision__candidate_actions=("AUTO_APPROVE", "riskwas091"),
+    )
 
     result = await StructuredExplanationEngine().explain(context_)
 
@@ -1015,7 +1067,7 @@ async def test_fixed_text_that_repeats_a_denied_value_is_not_emitted() -> None:
 
     result = await StructuredExplanationEngine().explain(context_)
 
-    assert result.reasons == []
+    assert result.reasons == ()
     assert "no decision" not in result.summary.casefold()
 
 
@@ -1046,7 +1098,7 @@ async def test_attribution_is_explained_without_a_decision() -> None:
 async def test_evidence_contributions_are_withheld_with_confidence() -> None:
     context_ = explanation_context(policies=[deny("confidence")])
     assert context_.decision is not None
-    context_.attribution = AttributionResult(
+    attribution = AttributionResult(
         context=context_.execution.context,
         subject_id=context_.decision.id,
         method="test",
@@ -1057,6 +1109,7 @@ async def test_evidence_contributions_are_withheld_with_confidence() -> None:
             AttributionContribution(factor_id="risk", factor_type="decision_factor", score=0.4),
         ],
     )
+    context_ = evolve(context_, attribution=attribution)
 
     result = await StructuredExplanationEngine().explain(context_)
 
@@ -1066,8 +1119,12 @@ async def test_evidence_contributions_are_withheld_with_confidence() -> None:
 async def test_contribution_naming_a_denied_action_is_dropped() -> None:
     context_ = with_attribution(explanation_context(policies=[deny("selected_action")]))
     assert context_.attribution is not None
-    context_.attribution.contributions.append(
-        AttributionContribution(factor_id="HUMAN_REVIEW", factor_type="t", score=0.2)
+    context_ = evolve(
+        context_,
+        attribution__contributions=(
+            *context_.attribution.contributions,
+            AttributionContribution(factor_id="HUMAN_REVIEW", factor_type="t", score=0.2),
+        ),
     )
 
     result = await StructuredExplanationEngine().explain(context_)
@@ -1127,7 +1184,7 @@ async def test_custom_engine_is_not_called_when_no_timestamp_is_representable() 
     engine = CapturingEngine()
     context_ = explanation_context(policies=[deny("timestamp", "selected_action")])
     assert context_.decision is not None
-    context_.decision.selected_action = "1970-01-01"
+    context_ = evolve(context_, decision__selected_action="1970-01-01")
 
     with pytest.raises(XAIInstrumentationError):
         await explain_with_custom_engine(context_, engine)
@@ -1147,8 +1204,9 @@ async def test_custom_engine_context_drops_items_that_repeat_withheld_values() -
     engine = CapturingEngine()
     context_ = explanation_context(policies=[deny("selected_action")])
     assert context_.decision is not None
-    context_.decision.selected_action = "tool_result"
-    context_.decision.factors[1].name = "tool_result"
+    context_ = evolve(
+        context_, decision__selected_action="tool_result", decision__factors__1__name="tool_result"
+    )
 
     await explain_with_custom_engine(context_, engine)
 
@@ -1168,9 +1226,9 @@ async def test_custom_engine_context_omits_evidence_linked_to_withheld_factors()
     received = engine.contexts[0]
     assert received.attribution is None
     assert received.decision is not None
-    assert received.decision.factors == []
+    assert received.decision.factors == ()
     # The computed attribution scores both evidence items, so both identifiers are withheld.
-    assert received.evidence == []
+    assert received.evidence == ()
 
 
 async def test_custom_engine_context_is_fully_scrubbed_in_related_mode() -> None:
@@ -1182,12 +1240,12 @@ async def test_custom_engine_context_is_fully_scrubbed_in_related_mode() -> None
     received = _filtered_engine_context(context_, approved)
 
     assert received.decision is None
-    assert received.evidence == []
+    assert received.evidence == ()
     assert received.attribution is None
-    assert received.policies == []
+    assert received.policies == ()
     assert received.execution.context == approved.context
     assert received.execution.metadata == {}
-    assert received.execution.nodes == []
+    assert received.execution.nodes == ()
     assert "HUMAN_REVIEW" not in received.model_dump_json()
 
 
@@ -1200,9 +1258,9 @@ async def test_custom_engine_context_drops_denied_metadata_and_evidence() -> Non
     received = _filtered_engine_context(context_, approved)
 
     assert received.execution.metadata == {}
-    assert received.evidence == []
+    assert received.evidence == ()
     assert received.decision is not None
-    assert received.decision.evidence_ids == []
+    assert received.decision.evidence_ids == ()
 
 
 async def test_custom_engine_output_rejects_invented_summary() -> None:
@@ -1271,9 +1329,9 @@ async def test_whole_explanation_withholding_is_default_when_a_field_is_denied()
     )
 
     assert result.summary == "Explanation withheld by policy."
-    assert result.reasons == []
-    assert result.supporting_evidence == []
-    assert result.contributing_factors == []
+    assert result.reasons == ()
+    assert result.supporting_evidence == ()
+    assert result.contributing_factors == ()
     assert result.metadata == {}
     assert result.context.tenant_id == "[withheld]"
 
@@ -1283,14 +1341,13 @@ async def test_whole_explanation_withholding_removes_metadata_and_policy_reasons
     context_ = explanation_context(
         policies=[related("selected_action").model_copy(update={"reason": secret})]
     )
-    context_.execution.context.metadata["note"] = secret
-    context_.execution.metadata["note"] = secret
-    context_.evidence[0].summary = secret
+    context_ = evolve(context_, execution__metadata__note=secret, evidence__0__summary=secret)
+    context_ = with_shared_context(context_, metadata__note=secret)
 
     result = await StructuredExplanationEngine().explain(context_)
 
     assert secret not in result.model_dump_json()
-    assert result.disclosure == ["Explanation details are withheld by policy."]
+    assert result.disclosure == ("Explanation details are withheld by policy.",)
 
 
 async def test_explicit_partial_disclosure_can_expose_inference_clues() -> None:
@@ -1326,9 +1383,9 @@ async def test_withhold_related_removes_every_inference_clue(policy: PolicyDecis
     rendered = result.model_dump_json()
     for clue in INFERENCE_CLUES:
         assert clue not in rendered
-    assert result.reasons == []
-    assert result.contributing_factors == []
-    assert result.supporting_evidence == []
+    assert result.reasons == ()
+    assert result.contributing_factors == ()
+    assert result.supporting_evidence == ()
     assert result.metadata == {}
 
 
@@ -1419,7 +1476,7 @@ async def test_conflicting_policies_resolve_to_the_most_restrictive_in_any_order
         )
         outputs.append(result.model_dump(exclude={"id", "timestamp"}))
         for field in hidden:
-            assert getattr(result, field) == []
+            assert getattr(result, field) == ()
         for field in shown:
             assert getattr(result, field)
 

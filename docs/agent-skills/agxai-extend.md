@@ -92,9 +92,8 @@ PASS  test_parents_and_children_are_scoped_to_one_run
 PASS  test_query_filters_by_run_and_record_type_including_subclasses
 PASS  test_query_is_scoped_to_one_application_and_tenant
 PASS  test_query_orders_by_timestamp_sequence_and_id_and_paginates
-PASS  test_returned_records_are_independent_copies
 PASS  test_write_is_an_idempotent_latest_wins_upsert
-All 11 promises hold.
+All 10 promises hold.
 ```
 
 | Option | Effect |

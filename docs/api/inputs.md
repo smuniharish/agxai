@@ -60,11 +60,13 @@ compare equal, hash, copy, and pickle by value.
 
 ## Runs and recorded records
 
-`record_*` methods return a copy of what they recorded, and every `Run`
-property (`execution`, `artifacts`, `evidence`, `decisions`) returns a copy
-taken when it is read. Plugins receive their own copy too. Changing any of
-these never changes the run, its stored `Execution`, or a later explanation:
-only the runtime changes a run. `explain_decision` explains the decision as it
+Recorded records are deeply immutable too, so the run shares them rather
+than copying them. `record_*` methods return the record they recorded, and
+`Run.artifacts`, `Run.evidence`, and `Run.decisions` return tuples of those
+same records; `Run.execution` returns the run's current `Execution`. Nothing a
+caller or plugin receives can change the run, its stored `Execution`, or a
+later explanation: only the runtime changes a run, and a later record produces
+a new `Execution` rather than changing one already returned. `explain_decision` explains the decision as it
 was recorded in the run, and raises `ValueError` if the run recorded no
 decision with that ID.
 
@@ -115,4 +117,4 @@ IDs, timestamps, and context.
 
 ## Free-form values
 
-::: agxai.core.inputs.FrozenJson
+::: agxai.core.FrozenJson

@@ -342,7 +342,13 @@ async def test_direct_adapter_emission_sanitizes_without_mutating_the_event() ->
 
     adapter = Capturing()
     item = event()
-    item.context.metadata["headers"] = {"authorization": "Bearer OBSERVABILITY_SECRET"}
+    item = item.model_copy(
+        update={
+            "context": item.context.model_copy(
+                update={"metadata": {"headers": {"authorization": "Bearer OBSERVABILITY_SECRET"}}}
+            )
+        }
+    )
 
     await adapter.emit(item)
 

@@ -1,6 +1,7 @@
 import asyncio
 
 import pytest
+from pydantic import ValidationError
 
 from agxai import Decision, DecisionFactor, Evidence, PluginManager, XAIPlugin
 from agxai.policy import REDACTED
@@ -63,7 +64,10 @@ async def test_multiple_failures_are_grouped() -> None:
 async def test_plugin_mutation_and_failure_cannot_contaminate_other_plugins() -> None:
     class MutatingPlugin(XAIPlugin):
         async def record(self, artifact) -> None:
-            artifact.metadata["password"] = "PLUGIN_SECRET_123"
+            with pytest.raises(TypeError):
+                artifact.metadata["password"] = "PLUGIN_SECRET_123"
+            with pytest.raises(ValidationError, match="frozen"):
+                artifact.metadata = {"password": "PLUGIN_SECRET_123"}
             raise ValueError("plugin failed")
 
     healthy = RecordingPlugin("healthy")

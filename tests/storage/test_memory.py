@@ -8,7 +8,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
-from agxai import Execution, ExecutionStatus, ProvenanceLink
+from agxai import Execution, ProvenanceLink
 from agxai.core import ExecutionStartedEvent
 from agxai.storage import InMemoryProvenanceStore, StoreFilter
 from agxai.storage import memory as memory_module
@@ -91,7 +91,7 @@ async def test_query_filters_orders_and_paginates() -> None:
     assert await collect(store, StoreFilter(application_id="app", tenant_id="none")) == []
 
 
-async def test_get_returns_isolated_copies_scoped_to_one_run() -> None:
+async def test_get_returns_the_stored_record_scoped_to_one_run() -> None:
     store = InMemoryProvenanceStore()
     record = execution()
     await store.write(record)
@@ -99,13 +99,7 @@ async def test_get_returns_isolated_copies_scoped_to_one_run() -> None:
     await store.write(event)
 
     fetched = await store.get(str(record.id), context=record.context)
-    assert fetched == record
-    assert fetched is not record
-    fetched.metadata["mutated"] = True  # pyrefly: ignore[missing-attribute]
-    record.status = ExecutionStatus.FAILED
-    assert await store.get(str(record.id), context=record.context) == record.model_copy(
-        update={"status": ExecutionStatus.COMPLETED}
-    )
+    assert fetched is record
     assert await store.get(str(event.id), context=event.context) == event
     assert await store.get(str(event.id), context=record.context) is None
     assert await store.get(str(uuid4()), context=record.context) is None
