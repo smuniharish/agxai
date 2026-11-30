@@ -48,6 +48,7 @@ from agxai.core import (
     XAIEvent,
     utc_now,
 )
+from agxai.core._frozen import FrozenDict
 from tests.helpers import context
 
 if TYPE_CHECKING:
@@ -158,6 +159,64 @@ def test_canonical_records_are_deeply_immutable() -> None:
     with pytest.raises(TypeError):
         factor_value["raw"][1]["k"] = "changed"  # pyrefly: ignore[bad-index, unsupported-operation]
     assert decision.model_dump_json() == before
+
+
+def test_frozen_mapping_storage_cannot_be_changed_replaced_or_removed() -> None:
+    decision = _nested_decision()
+    metadata = decision.metadata
+    before = decision.model_dump_json()
+
+    for attack in (
+        lambda: metadata._data.__setitem__("nested", "forged"),  # pyrefly: ignore[missing-attribute]
+        lambda: metadata._data.clear(),  # pyrefly: ignore[missing-attribute]
+        lambda: setattr(metadata, "_data", {}),
+        lambda: delattr(metadata, "_data"),
+        lambda: setattr(metadata, "extra", 1),
+        lambda: metadata.__dict__,
+    ):
+        with pytest.raises((AttributeError, TypeError)):
+            attack()
+    with pytest.raises(TypeError):
+        del metadata["nested"]  # pyrefly: ignore[unsupported-operation]
+
+    assert decision.model_dump_json() == before
+
+
+def test_frozen_mapping_rejects_values_it_cannot_freeze() -> None:
+    for value in ({1, 2}, object(), bytearray(b"x"), {"k": [object()]}):
+        with pytest.raises(TypeError, match="not a JSON value"):
+            FrozenDict({"bad": value})
+    with pytest.raises(TypeError, match="keys must be strings"):
+        FrozenDict(cast("Any", {1: "v"}))
+    with pytest.raises(ValidationError):
+        Decision(
+            context=context(),
+            decision_type="d",
+            selected_action="a",
+            metadata=cast("Any", {"k": object()}),
+        )
+
+
+def test_frozen_mapping_behaves_as_a_hashable_json_object() -> None:
+    source: dict[str, Any] = {"b": [1, {"c": None}], "a": 1.5}
+    value = FrozenDict(source)
+    source["b"][1]["c"] = "changed"
+
+    assert value == {"b": (1, {"c": None}), "a": 1.5}
+    assert list(value) == ["b", "a"]
+    assert len(value) == 2
+    assert "a" in value
+    assert "z" not in value
+    assert repr(value) == "{'b': (1, {'c': None}), 'a': 1.5}"
+    assert hash(value) == hash(FrozenDict({"a": 1.5, "b": [1, {"c": None}]}))
+    assert FrozenDict(value) == value
+    assert copy.copy(value) is value
+    assert copy.deepcopy(value) is value
+    restored = pickle.loads(pickle.dumps(value))  # noqa: S301 - the test's own data
+    assert restored == value
+    assert type(restored) is FrozenDict
+    with pytest.raises(TypeError):
+        restored["b"][1]._data["c"] = 1  # pyrefly: ignore[bad-index, unsupported-operation]
 
 
 def test_policy_field_sets_are_frozen_and_serialized_sorted() -> None:

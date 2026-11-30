@@ -28,6 +28,17 @@ so changing them later does not change it. To derive a changed record, call
 `record.model_copy(update={...})`: unlike Pydantic's default, the update is
 validated, so the result is as valid and immutable as the original.
 
+A read-only mapping (`FrozenDict`) freezes every value when it is built:
+objects become read-only mappings, lists and tuples become tuples, and any
+other value (a set, bytes, or an arbitrary object) raises `TypeError` instead
+of being kept. Its entries sit behind a `MappingProxyType` that nothing else
+references, and the mapping rejects attribute assignment and deletion, so no
+item or attribute access can change, replace, or remove them. Mappings with
+equal entries compare and hash equal, and copying one returns it unchanged.
+This guards against accidental and ordinary mutation, not deliberate
+reflection: `object.__setattr__`, writing to a model's `__dict__`, or
+`model_construct` (which skips validation) can still bypass it.
+
 Records serialize to plain JSON objects and arrays. Sets serialize as sorted
 lists, so the same record always serializes to the same JSON.
 

@@ -55,7 +55,10 @@ records and their `schema_version` are unchanged.
   tuples, `PolicyDecision.allowed_fields`/`denied_fields` are frozensets, and
   metadata, `DecisionFactor.value`, and `StateChange.before`/`.after` are
   read-only `FrozenJson`. `model_copy(update=...)` validates the update.
-  Serialized JSON is unchanged.
+  Serialized JSON is unchanged. Read-only mappings keep their entries behind
+  a private `MappingProxyType`, reject attribute assignment and deletion, and
+  raise `TypeError` for values that are not JSON (such as sets or arbitrary
+  objects) instead of keeping them.
 - `record_*` methods return the recorded record, and `Run.artifacts`,
   `Run.evidence`, and `Run.decisions` return tuples of the run's own records,
   shared rather than copied and cached until a record of that kind arrives;
