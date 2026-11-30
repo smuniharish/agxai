@@ -4,6 +4,7 @@ import threading
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from hypothesis import given
@@ -14,7 +15,7 @@ from agxai import (
     AttributionResult,
     CaptureMode,
     CapturePolicy,
-    DecisionFactor,
+    DecisionFactorInput,
     Evidence,
     Execution,
     ExecutionStatus,
@@ -30,10 +31,10 @@ from agxai import (
     PolicyProvider,
     ProvenanceStore,
     Registry,
-    RetrievedDocument,
+    RetrievedDocumentInput,
     Run,
     RunInterrupt,
-    SourceReference,
+    SourceReferenceInput,
     StructuredExplanationEngine,
     ToolStatus,
     XAIConfig,
@@ -406,7 +407,7 @@ async def test_recording_apis_build_canonical_artifacts() -> None:
             evidence_type="tool_result",
             summary="score",
             content_reference="fraud://1",
-            source=SourceReference(source_id="fraud", source_type="service"),
+            source=SourceReferenceInput(source_id="fraud", source_type="service"),
             confidence=0.9,
             quality=0.8,
             metadata={"token": "t"},
@@ -420,7 +421,7 @@ async def test_recording_apis_build_canonical_artifacts() -> None:
             candidate_actions=["AUTO", "HUMAN_REVIEW"],
             evidence_ids=[evidence.id],
             provenance_ids=[evidence.id],
-            factors=[DecisionFactor(name="risk", value=0.9)],
+            factors=[DecisionFactorInput(name="risk", value=0.9)],
             policy_references=["policy-7"],
             confidence=0.8,
             uncertainty=0.1,
@@ -432,7 +433,9 @@ async def test_recording_apis_build_canonical_artifacts() -> None:
     )
     retrieval = await runtime.record_retrieval(
         RetrievalInput(
-            retriever_id="docs", documents=[RetrievedDocument(document_id="d1")], reranker="bm25"
+            retriever_id="docs",
+            documents=[RetrievedDocumentInput(document_id="d1")],
+            reranker="bm25",
         ),
         run=run,
     )
@@ -478,7 +481,7 @@ async def test_nested_values_supplied_by_the_caller_are_redacted() -> None:
     evidence = await runtime.record_evidence(
         EvidenceInput(
             evidence_type="tool_result",
-            source=SourceReference(
+            source=SourceReferenceInput(
                 source_id="crm", source_type="api", metadata={"authorization": "Bearer x"}
             ),
         ),
@@ -488,8 +491,8 @@ async def test_nested_values_supplied_by_the_caller_are_redacted() -> None:
         DecisionInput(
             selected_action="ESCALATE",
             factors=[
-                DecisionFactor(name="api_key", value="sk-live"),
-                DecisionFactor(
+                DecisionFactorInput(name="api_key", value="sk-live"),
+                DecisionFactorInput(
                     name="limits", value={"token": "t", "max": 3}, metadata={"dsn": "pg"}
                 ),
             ],
@@ -499,7 +502,9 @@ async def test_nested_values_supplied_by_the_caller_are_redacted() -> None:
     retrieval = await runtime.record_retrieval(
         RetrievalInput(
             retriever_id="kb",
-            documents=[RetrievedDocument(document_id="d1", metadata={"cookie": "c", "lang": "en"})],
+            documents=[
+                RetrievedDocumentInput(document_id="d1", metadata={"cookie": "c", "lang": "en"})
+            ],
         ),
         run=run,
     )
@@ -1159,16 +1164,18 @@ async def test_explain_decision_uses_the_run_and_its_referenced_evidence() -> No
         DecisionInput(
             selected_action="APPROVE",
             decision_type="approval",
-            factors=[DecisionFactor(name="score", value=1, evidence_ids=[used.id])],
+            factors=[DecisionFactorInput(name="score", value=1, evidence_ids=[used.id])],
         ),
         run=run,
     )
     unreferenced = await runtime.record_decision(DecisionInput(selected_action="ESCALATE"), run=run)
 
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision=decision, audience="end_user"), run=run
+        ExplanationRequest(decision_id=decision.id, audience="end_user"), run=run
     )
-    fallback = await runtime.explain_decision(ExplanationRequest(decision=unreferenced), run=run)
+    fallback = await runtime.explain_decision(
+        ExplanationRequest(decision_id=unreferenced.id), run=run
+    )
 
     assert explanation.audience == "end_user"
     assert explanation.summary == "The approval decision selected 'APPROVE'."
@@ -1180,10 +1187,10 @@ async def test_explain_decision_uses_the_run_and_its_referenced_evidence() -> No
 
     other = await runtime.start_run()
     with pytest.raises(ValueError, match="does not belong"):
-        await runtime.explain_decision(ExplanationRequest(decision=decision), run=other)
+        await runtime.explain_decision(ExplanationRequest(decision_id=decision.id), run=other)
 
 
-async def test_runtime_rejects_foreign_forged_and_reassigned_runs() -> None:
+async def test_runtime_rejects_foreign_and_forged_runs_and_ignores_snapshot_changes() -> None:
     plugin = RecordingPlugin()
     owner = make_runtime()
     other = XAIRuntime(application_id="app", tenant_id="tenant", plugins=(plugin,))
@@ -1195,9 +1202,14 @@ async def test_runtime_rejects_foreign_forged_and_reassigned_runs() -> None:
     with pytest.raises(ValueError, match="owned"):
         await owner.record_artifact(artifact, run=Run(run.execution.model_copy(deep=True)))
 
-    run.execution.context.tenant_id = "other"
-    with pytest.raises(ValueError, match="context"):
-        await owner.record_artifact(artifact, run=run)
+    snapshot = run.execution
+    snapshot.context.tenant_id = "other"
+    snapshot.status = ExecutionStatus.FAILED
+    recorded = await owner.record_artifact(artifact, run=run)
+
+    assert run.execution.context.tenant_id == "tenant"
+    assert run.execution.status is ExecutionStatus.RUNNING
+    assert recorded.context.tenant_id == "tenant"
     assert plugin.artifacts == []
 
 
@@ -1882,3 +1894,105 @@ async def test_runtime_withhold_related_policy_survives_sanitization() -> None:
     for clue in ("HUMAN_REVIEW", "AUTO_APPROVE", "routing", "risk", "0.91", "review above"):
         assert clue not in rendered
     assert result.summary == "Explanation withheld by policy."
+
+
+async def test_returned_records_and_run_views_are_independent_copies() -> None:
+    plugin = RecordingPlugin()
+    runtime = XAIRuntime(plugins=(plugin,))
+    run = await runtime.start_run()
+    evidence = await runtime.record_evidence(
+        EvidenceInput(evidence_type="rule", summary="kept", metadata={"tags": ["a"]}), run=run
+    )
+    decision = await runtime.record_decision(
+        DecisionInput(
+            selected_action="REVIEW",
+            candidate_actions=["REVIEW", "APPROVE"],
+            evidence_ids=[evidence.id],
+            factors=[DecisionFactorInput(name="score", value={"raw": [1]})],
+        ),
+        run=run,
+    )
+    tool = await runtime.record_tool(ToolExecutionInput(tool_name="search"), run=run)
+    memory = await runtime.record_memory(
+        MemoryInput(memory_id="m", operation=MemoryOperation.READ), run=run
+    )
+    recorded = await runtime.record_artifact(policy(run.execution.context), run=run)
+
+    evidence.summary = "changed"
+    evidence.metadata["tags"].append("b")  # pyrefly: ignore[missing-attribute]
+    decision.selected_action = "APPROVE"
+    decision.candidate_actions.clear()
+    factor_value = decision.factors[0].value
+    assert isinstance(factor_value, dict)
+    factor_value["raw"].append(2)  # pyrefly: ignore[missing-attribute]
+    tool.tool_name = "changed"
+    memory.memory_id = "changed"
+    recorded.allowed = False
+    run.evidence[0].summary = "changed"
+    run.decisions[0].evidence_ids.clear()
+    run.artifacts.clear()
+    run.execution.tools.clear()
+    plugin.artifacts[1].selected_action = "APPROVE"  # pyrefly: ignore[missing-attribute]
+
+    assert run.evidence[0].summary == "kept"
+    assert run.evidence[0].metadata == {"tags": ["a"]}
+    kept = run.decisions[0]
+    assert (kept.selected_action, kept.candidate_actions) == ("REVIEW", ["REVIEW", "APPROVE"])
+    assert kept.evidence_ids == [evidence.id]
+    assert kept.factors[0].value == {"raw": [1]}
+    assert [item.tool_name for item in run.execution.tools] == ["search"]
+    assert [item.memory_id for item in run.execution.memory] == ["m"]
+    assert len(run.artifacts) == 4
+    assert [type(item) for item in run.artifacts] == [type(item) for item in plugin.artifacts]
+    assert run.artifacts[-1] == recorded.model_copy(update={"allowed": True})
+    explanation = await runtime.explain_decision(
+        ExplanationRequest(decision_id=decision.id), run=run
+    )
+    assert "'REVIEW'" in explanation.summary
+    await runtime.close()
+
+
+async def test_explain_decision_requires_a_decision_recorded_in_the_run() -> None:
+    runtime = make_runtime()
+    run = await runtime.start_run()
+    await runtime.record_decision(DecisionInput(selected_action="REVIEW"), run=run)
+    evidence = await runtime.record_evidence(EvidenceInput(evidence_type="rule"), run=run)
+
+    for unknown in (uuid4(), evidence.id):
+        with pytest.raises(ValueError, match="does not belong"):
+            await runtime.explain_decision(ExplanationRequest(decision_id=unknown), run=run)
+    await runtime.close()
+
+
+async def test_custom_state_capture_receives_read_only_sanitized_json() -> None:
+    seen: list[tuple[Mapping[str, Any], Mapping[str, Any]]] = []
+
+    def select(before: Mapping[str, Any], after: Mapping[str, Any]) -> Mapping[str, Any]:
+        seen.append((before, after))
+        return {"items": after["items"]}
+
+    runtime = XAIRuntime(
+        config=XAIConfig(capture_state=CaptureMode.CUSTOM), custom_state_capture=select
+    )
+    run = await runtime.start_run()
+    after = {"items": [1, {"k": "v"}], "api_key": "secret", "object": object()}
+
+    transition = await runtime.record_state_delta(
+        StateDeltaInput(node_id="n", before={"items": []}, after=after), run=run
+    )
+
+    before_seen, after_seen = seen[0]
+    assert after_seen == {
+        "items": (1, {"k": "v"}),
+        "api_key": REDACTED,
+        "object": "<unsupported: object>",
+    }
+    with pytest.raises(TypeError):
+        after_seen["items"][1]["k"] = "changed"  # pyrefly: ignore[unsupported-operation]
+    with pytest.raises(TypeError):
+        before_seen["items"] = ()  # pyrefly: ignore[unsupported-operation]
+    assert transition is not None
+    assert [(c.path, c.before, c.after) for c in transition.changes] == [
+        ("items", [], [1, {"k": "v"}])
+    ]
+    await runtime.close()

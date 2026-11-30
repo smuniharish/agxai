@@ -20,7 +20,7 @@ from _shared import chat_model
 
 from agxai import (
     Audience,
-    DecisionFactor,
+    DecisionFactorInput,
     DecisionInput,
     DecisionType,
     EvidenceInput,
@@ -94,10 +94,10 @@ async def record_underwriting_decision(runtime: XAIRuntime):
             candidate_actions=["AUTO_APPROVE", "MANUAL_REVIEW", "AUTO_DECLINE"],
             evidence_ids=[bureau.id, rule.id],
             factors=[
-                DecisionFactor(
+                DecisionFactorInput(
                     name="credit_score", value=612, weight=0.7, evidence_ids=[bureau.id]
                 ),
-                DecisionFactor(
+                DecisionFactorInput(
                     name="review_threshold", value=650, weight=0.3, evidence_ids=[rule.id]
                 ),
             ],
@@ -131,7 +131,7 @@ async def main() -> None:
                     runtime.register(ExplanationEngine, engine)
                     started = time.perf_counter()
                     explanation = await runtime.explain_decision(
-                        ExplanationRequest(decision=decision, audience=audience), run=run
+                        ExplanationRequest(decision_id=decision.id, audience=audience), run=run
                     )
                     elapsed = time.perf_counter() - started
                     withheld = policy_name == "audience-scoped" and audience in RESTRICTED

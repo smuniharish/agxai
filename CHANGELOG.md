@@ -36,11 +36,25 @@ contain no runtime-generated fields (`id`, `timestamp`, `context`). A
 non-empty `candidate_actions` must now include `selected_action`. Stored
 records and their `schema_version` are unchanged.
 
-- Collection fields on request models (`candidate_actions`, `evidence_ids`,
-  `provenance_ids`, `factors`, `policy_references`, and `documents`) are
-  tuples. Any sequence is still accepted and is copied, so mutating the
-  caller's list or the request no longer changes what is recorded. Records are
-  built from a sanitized deep copy of the request at call time.
+- Request models are deeply immutable. Collection fields
+  (`candidate_actions`, `evidence_ids`, `provenance_ids`, `factors`,
+  `policy_references`, and `documents`) are tuples copied from any sequence.
+  Nested values are the new frozen `DecisionFactorInput`,
+  `RetrievedDocumentInput`, and `SourceReferenceInput` request models, which
+  replace `DecisionFactor`, `RetrievedDocument`, and `SourceReference` as
+  request fields; the canonical models are still recorded.
+- `metadata` and `StateDeltaInput.before`/`.after` are converted to sanitized
+  JSON when the request is built and held as read-only mappings and tuples
+  (`FrozenJson`); non-JSON objects become a type-only marker. A
+  `DecisionFactorInput.value` must be JSON. Requests serialize to plain JSON
+  and can be hashed, copied, and pickled.
+- `ExplanationRequest` takes `decision_id` instead of a `Decision`;
+  `explain_decision` explains the decision as recorded in the run and raises
+  `ValueError` if the run recorded no decision with that ID.
+- `record_*` methods return a copy of the record, and `Run.execution`,
+  `Run.artifacts`, `Run.evidence`, and `Run.decisions` return copies taken when
+  read; plugins receive their own copies. Changing them no longer changes the
+  run. `Run`'s constructor fields are private; only the runtime creates runs.
 - `record_artifact` accepts only `AttributionResult`, `Explanation`, and
   `PolicyDecision`, and raises `TypeError` for evidence, decisions, and memory
   references, which must go through their `record_*` methods. Previously a

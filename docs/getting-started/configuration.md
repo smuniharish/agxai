@@ -89,7 +89,8 @@ after = {"amount": 9200.0, "risk_score": 0.91, "api_key": "sk-live-2", "segment"
 - `SELECTIVE` records the changed keys among `capture_fields`.
 - `CUSTOM` records the mapping returned by the callable you pass to
   `XAIRuntime(custom_state_capture=...)`. It receives the state before and after
-  the node. Here `risk_band` returned `{"risk_band": "high"}`.
+  the node as read-only JSON mappings (arrays are tuples), already sanitized.
+  Here `risk_band` returned `{"risk_band": "high"}`.
 - `NONE` turns state capture off.
 
 Credential-named keys such as `api_key`, `password`, `authorization`, or

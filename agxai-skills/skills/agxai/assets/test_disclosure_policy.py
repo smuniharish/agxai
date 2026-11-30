@@ -16,7 +16,7 @@ import pytest
 
 from agxai import (
     Audience,
-    DecisionFactor,
+    DecisionFactorInput,
     DecisionInput,
     DecisionType,
     EvidenceInput,
@@ -81,7 +81,7 @@ def explain(audience: Audience | str, policy: PolicyProvider) -> Explanation:
                 candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
                 evidence_ids=[evidence.id],
                 factors=[
-                    DecisionFactor(
+                    DecisionFactorInput(
                         name="fraud_risk_score", value=SECRET_SCORE, evidence_ids=[evidence.id]
                     )
                 ],
@@ -91,7 +91,7 @@ def explain(audience: Audience | str, policy: PolicyProvider) -> Explanation:
         await runtime.finish_run(run)
         try:
             return await runtime.explain_decision(
-                ExplanationRequest(decision=decision, audience=audience), run=run
+                ExplanationRequest(decision_id=decision.id, audience=audience), run=run
             )
         finally:
             await runtime.close()

@@ -40,7 +40,9 @@ async def main():
             DecisionInput(selected_action='review', evidence_ids=[evidence.id])
         )
     await runtime.finish_run(run)
-    explanation = await runtime.explain_decision(ExplanationRequest(decision=decision), run=run)
+    explanation = await runtime.explain_decision(
+        ExplanationRequest(decision_id=decision.id), run=run
+    )
     assert explanation.supporting_evidence
     try:
         runtime.instrument(object())

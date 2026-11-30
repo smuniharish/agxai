@@ -15,7 +15,7 @@ with runtime.collect_runs() as runs:
 (run,) = runs
 
 explanation = await runtime.explain_decision(
-    ExplanationRequest(decision=run.decisions[-1], audience=Audience.AUDITOR), run=run
+    ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.AUDITOR), run=run
 )
 ```
 
@@ -51,7 +51,7 @@ decision = await runtime.record_decision(
 )
 await runtime.finish_run(run)
 
-explanation = await runtime.explain_decision(ExplanationRequest(decision=decision), run=run)
+explanation = await runtime.explain_decision(ExplanationRequest(decision_id=decision.id), run=run)
 ```
 
 Do not combine this with an instrumented call for the same work. The

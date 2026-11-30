@@ -50,12 +50,12 @@ class DecisionRecorder(AgentMiddleware):
                 candidate_actions=["ESCALATE_FOR_REVIEW", "NO_ACTION"],
                 evidence_ids=[item.id for item in evidence],
                 factors=[
-                    DecisionFactor(
+                    DecisionFactorInput(
                         name="fraud_risk_score",
                         value=score,
                         evidence_ids=[item.id for item in evidence],
                     ),
-                    DecisionFactor(name="escalation_threshold", value=self.threshold),
+                    DecisionFactorInput(name="escalation_threshold", value=self.threshold),
                 ],
             )
         )

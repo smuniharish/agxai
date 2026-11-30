@@ -53,7 +53,6 @@ from agxai.core.models import (
     CheckpointEvent,
     CheckpointReference,
     Decision,
-    DecisionFactor,
     Evidence,
     ExceptionEvent,
     Execution,
@@ -137,30 +136,50 @@ class XAIInstrumentationError(RuntimeError):
 
 @dataclass(slots=True, weakref_slot=True, eq=False)
 class Run:
-    """Handle on one execution: its live `Execution` record and its semantic artifacts.
+    """Handle on one execution, whose records only the runtime can change.
 
-    Runs compare and hash by identity.
+    Every property returns an independent copy taken when it is read, so
+    changing a returned object never changes the run. Runs compare and hash by
+    identity.
     """
 
-    execution: Execution
-    artifacts: list[SemanticArtifact] = field(default_factory=list)
+    _execution: Execution
+    _artifacts: list[SemanticArtifact] = field(default_factory=list, init=False, repr=False)
     _sequence: int = field(default=0, init=False, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     @property
     def run_id(self) -> UUID:
         """The run's ID, shared by every artifact it produced."""
-        return self.execution.context.run_id
+        return self._execution.context.run_id
+
+    @property
+    def execution(self) -> Execution:
+        """A copy of the run's `Execution` record as it is now."""
+        return self._execution.model_copy(deep=True)
+
+    @property
+    def artifacts(self) -> list[SemanticArtifact]:
+        """Copies of the semantic artifacts recorded during this run, in recording order."""
+        return [artifact.model_copy(deep=True) for artifact in self._artifacts]
 
     @property
     def evidence(self) -> list[Evidence]:
-        """Evidence recorded during this run, in recording order."""
-        return [artifact for artifact in self.artifacts if isinstance(artifact, Evidence)]
+        """Copies of the evidence recorded during this run, in recording order."""
+        return [
+            artifact.model_copy(deep=True)
+            for artifact in self._artifacts
+            if isinstance(artifact, Evidence)
+        ]
 
     @property
     def decisions(self) -> list[Decision]:
-        """Decisions recorded during this run, in recording order."""
-        return [artifact for artifact in self.artifacts if isinstance(artifact, Decision)]
+        """Copies of the decisions recorded during this run, in recording order."""
+        return [
+            artifact.model_copy(deep=True)
+            for artifact in self._artifacts
+            if isinstance(artifact, Decision)
+        ]
 
     def _next_sequence(self) -> int:
         with self._lock:
@@ -346,33 +365,14 @@ def _scope(context: ExecutionContext) -> tuple[str, str, str, UUID]:
     return (context.application_id, context.tenant_id, context.graph_id, context.run_id)
 
 
-def _json_mapping(value: Mapping[str, Any] | None) -> dict[str, Any]:
-    return sanitize_mapping(value or {})
-
-
-def _redacted_factor(factor: DecisionFactor) -> DecisionFactor:
-    # A factor is a named value, so a credential-named factor never keeps its value.
-    value = REDACTED if is_sensitive_key(factor.name) else sanitize_value(factor.value)
-    return factor.model_copy(update={"value": value, "metadata": _json_mapping(factor.metadata)})
-
-
-def _equal(left: Any, right: Any) -> bool:
-    try:
-        return bool(left == right)
-    except Exception:
-        return False
-
-
 def _state_change(
     key: Any, before: Mapping[Any, Any], after: Mapping[Any, Any], *, full: bool
 ) -> StateChange | None:
     path = str(key)
     if is_sensitive_key(path):
         return StateChange(path=path, before=REDACTED, after=REDACTED) if full else None
-    old, new = before.get(key), after.get(key)
-    if not full and (old is new or _equal(old, new)):
-        return None
-    old_value, new_value = sanitize_value(old), sanitize_value(new)
+    # A custom selection may return any values, so both sides are compared as JSON.
+    old_value, new_value = sanitize_value(before.get(key)), sanitize_value(after.get(key))
     if not full and old_value == new_value:
         return None
     return StateChange(path=path, before=old_value, after=new_value)
@@ -416,7 +416,8 @@ class XAIRuntime:
                 (evidence, decision, memory reference) as it is recorded.
             custom_state_capture: Required when ``config.capture_state`` is
                 ``CaptureMode.CUSTOM``. Given a node's state before and after it
-                ran, returns the mapping of fields to record.
+                ran, as the read-only sanitized JSON mappings held by
+                `StateDeltaInput`, returns the mapping of fields to record.
 
         Raises:
             ValueError: If ``CaptureMode.CUSTOM`` is configured without
@@ -548,7 +549,7 @@ class XAIRuntime:
                 await graph.ainvoke({"amount": 9200})
             (run,) = runs
             explanation = await runtime.explain_decision(
-                ExplanationRequest(decision=run.decisions[-1]), run=run
+                ExplanationRequest(decision_id=run.decisions[-1].id), run=run
             )
             ```
         """
@@ -702,36 +703,36 @@ class XAIRuntime:
                     ),
                     run=run,
                 )
-            run.execution.status = ExecutionStatus.INTERRUPTED
-            run.execution.ended_at = utc_now()
-            await self._write(run.execution)
+            run._execution.status = ExecutionStatus.INTERRUPTED
+            run._execution.ended_at = utc_now()
+            await self._write(run._execution)
             return
-        run.execution.ended_at = utc_now()
+        run._execution.ended_at = utc_now()
         if error is None and not cancelled:
-            run.execution.status = ExecutionStatus.COMPLETED
+            run._execution.status = ExecutionStatus.COMPLETED
             event: CanonicalEvent = ExecutionCompletedEvent(
-                context=run.execution.context, sequence=run._next_sequence()
+                context=run._execution.context, sequence=run._next_sequence()
             )
         else:
-            run.execution.status = (
+            run._execution.status = (
                 ExecutionStatus.CANCELLED if cancelled else ExecutionStatus.FAILED
             )
             message = self._sanitize_value(error) if error else ""
             if not isinstance(message, str):
                 raise ValueError("exception message could not be sanitized")
             exception = ExceptionEvent(
-                context=run.execution.context,
+                context=run._execution.context,
                 exception_type=type(error).__name__ if error else "CancelledError",
                 message=message or ("execution cancelled" if cancelled else "execution failed"),
             )
-            run.execution.exceptions.append(exception)
+            run._execution.exceptions.append(exception)
             event = ExecutionFailedEvent(
-                context=run.execution.context,
+                context=run._execution.context,
                 sequence=run._next_sequence(),
                 error=exception,
             )
         await self._event(event)
-        await self._write(run.execution)
+        await self._write(run._execution)
 
     async def record_human_interaction(
         self, interaction: HumanInteractionInput, *, run: Run | None = None
@@ -748,19 +749,19 @@ class XAIRuntime:
         """
         target = self._require_run(run)
         artifact = HumanInteraction(
-            context=target.execution.context,
+            context=target._execution.context,
             interaction_type=interaction.interaction_type,
             actor_reference=interaction.actor_reference,
             request_reference=interaction.request_reference,
             response_reference=interaction.response_reference,
-            metadata=_json_mapping(interaction.metadata),
+            metadata=interaction.model_dump()["metadata"],
         )
         return await self._record(
             target,
-            target.execution.human_interactions,
+            target._execution.human_interactions,
             artifact,
             InterruptEvent(
-                context=target.execution.context,
+                context=target._execution.context,
                 sequence=target._next_sequence(),
                 interaction=artifact,
             ),
@@ -771,8 +772,8 @@ class XAIRuntime:
     ) -> StateTransition | None:
         """Record a node's state change, filtered by ``config.capture_state``.
 
-        Values are sanitized with `sanitize_value`, and credential-named keys
-        are never recorded with their values. Instrumented graphs call this
+        The states arrive as sanitized JSON (see `StateDeltaInput`), and
+        credential-named keys are never recorded with their values. Instrumented graphs call this
         automatically, passing the node's input state as ``before`` and that
         state updated with the node's output as ``after``; for reducer channels
         such as ``messages``, ``after`` is the value the node wrote, not the
@@ -811,18 +812,18 @@ class XAIRuntime:
         if not changes:
             return None
         transition = StateTransition(
-            context=target.execution.context,
+            context=target._execution.context,
             node_id=delta.node_id,
             changes=changes,
             capture_mode=mode,
-            metadata=_json_mapping(delta.metadata),
+            metadata=delta.model_dump()["metadata"],
         )
         return await self._record(
             target,
-            target.execution.state_transitions,
+            target._execution.state_transitions,
             transition,
             StateTransitionEvent(
-                context=target.execution.context,
+                context=target._execution.context,
                 sequence=target._next_sequence(),
                 transition=transition,
             ),
@@ -841,21 +842,21 @@ class XAIRuntime:
         """
         target = self._require_run(run)
         artifact = NodeExecution(
-            context=target.execution.context,
+            context=target._execution.context,
             node_id=node.node_id,
             parent_node_id=node.parent_node_id,
             status=node.status,
             started_at=node.started_at,
             ended_at=node.ended_at or utc_now(),
             attempt=node.attempt,
-            metadata=_json_mapping(node.metadata),
+            metadata=node.model_dump()["metadata"],
         )
         return await self._record(
             target,
-            target.execution.nodes,
+            target._execution.nodes,
             artifact,
             NodeExecutionEvent(
-                context=target.execution.context,
+                context=target._execution.context,
                 sequence=target._next_sequence(),
                 node=artifact,
             ),
@@ -874,18 +875,9 @@ class XAIRuntime:
             The recorded `Evidence`, with a runtime-generated ID and context.
         """
         target = self._require_run(run)
-        source = evidence.source
         artifact = Evidence(
-            context=target.execution.context,
-            evidence_type=evidence.evidence_type,
-            summary=evidence.summary,
-            content_reference=evidence.content_reference,
-            source=None
-            if source is None
-            else source.model_copy(update={"metadata": _json_mapping(source.metadata)}),
-            confidence=evidence.confidence,
-            quality=evidence.quality,
-            metadata=_json_mapping(evidence.metadata),
+            context=target._execution.context,
+            **evidence.model_dump(),
         )
         return await self._semantic(target, artifact)
 
@@ -905,17 +897,8 @@ class XAIRuntime:
         """
         target = self._require_run(run)
         artifact = Decision(
-            context=target.execution.context,
-            decision_type=decision.decision_type,
-            selected_action=decision.selected_action,
-            candidate_actions=list(decision.candidate_actions),
-            evidence_ids=list(decision.evidence_ids),
-            provenance_ids=list(decision.provenance_ids),
-            factors=[_redacted_factor(factor) for factor in decision.factors],
-            policy_references=list(decision.policy_references),
-            confidence=decision.confidence,
-            uncertainty=decision.uncertainty,
-            metadata=_json_mapping(decision.metadata),
+            context=target._execution.context,
+            **decision.model_dump(),
         )
         return await self._semantic(target, artifact)
 
@@ -930,7 +913,7 @@ class XAIRuntime:
         """
         target = self._require_run(run)
         artifact = ToolExecution(
-            context=target.execution.context,
+            context=target._execution.context,
             tool_id=tool.tool_id or tool.tool_name,
             tool_name=tool.tool_name,
             tool_call_id=tool.tool_call_id,
@@ -938,14 +921,14 @@ class XAIRuntime:
             input_reference=tool.input_reference,
             output_reference=tool.output_reference,
             latency_ms=tool.latency_ms,
-            metadata=_json_mapping(tool.metadata),
+            metadata=tool.model_dump()["metadata"],
         )
         return await self._record(
             target,
-            target.execution.tools,
+            target._execution.tools,
             artifact,
             ToolExecutionEvent(
-                context=target.execution.context,
+                context=target._execution.context,
                 sequence=target._next_sequence(),
                 tool=artifact,
             ),
@@ -962,22 +945,15 @@ class XAIRuntime:
         """
         target = self._require_run(run)
         artifact = RetrievalExecution(
-            context=target.execution.context,
-            retriever_id=retrieval.retriever_id,
-            documents=[
-                document.model_copy(update={"metadata": _json_mapping(document.metadata)})
-                for document in retrieval.documents
-            ],
-            query_reference=retrieval.query_reference,
-            reranker=retrieval.reranker,
-            metadata=_json_mapping(retrieval.metadata),
+            context=target._execution.context,
+            **retrieval.model_dump(),
         )
         return await self._record(
             target,
-            target.execution.retrievals,
+            target._execution.retrievals,
             artifact,
             RetrievalExecutionEvent(
-                context=target.execution.context,
+                context=target._execution.context,
                 sequence=target._next_sequence(),
                 retrieval=artifact,
             ),
@@ -1002,18 +978,18 @@ class XAIRuntime:
         """
         target = self._require_run(run)
         artifact = CheckpointReference(
-            context=target.execution.context,
+            context=target._execution.context,
             checkpoint_id=checkpoint.checkpoint_id,
             parent_checkpoint_id=checkpoint.parent_checkpoint_id,
             restored=checkpoint.restored,
-            metadata=_json_mapping(checkpoint.metadata),
+            metadata=checkpoint.model_dump()["metadata"],
         )
         return await self._record(
             target,
-            target.execution.checkpoints,
+            target._execution.checkpoints,
             artifact,
             CheckpointEvent(
-                context=target.execution.context,
+                context=target._execution.context,
                 sequence=target._next_sequence(),
                 checkpoint=artifact,
             ),
@@ -1030,18 +1006,18 @@ class XAIRuntime:
         """
         target = self._require_run(run)
         artifact = MemoryReference(
-            context=target.execution.context,
+            context=target._execution.context,
             memory_id=memory.memory_id,
             operation=memory.operation,
             namespace=memory.namespace,
             content_reference=memory.content_reference,
             private=memory.private,
-            metadata=_json_mapping(memory.metadata),
+            metadata=memory.model_dump()["metadata"],
         )
         artifact = await self._semantic(target, artifact)
-        target.execution.memory.append(artifact)
+        target._execution.memory.append(artifact)
         await self._persist_if_finished(target)
-        return artifact
+        return artifact.model_copy(deep=True)
 
     async def record_provenance(
         self, provenance: ProvenanceInput, *, run: Run | None = None
@@ -1063,8 +1039,8 @@ class XAIRuntime:
             source_id=provenance.source_id,
             target_id=provenance.target_id,
             relation=provenance.relation,
-            context=target.execution.context,
-            metadata=_json_mapping(provenance.metadata),
+            context=target._execution.context,
+            metadata=provenance.model_dump()["metadata"],
         )
         link = self._sanitize_model(link)
         await self._write(link)
@@ -1184,27 +1160,40 @@ class XAIRuntime:
     ) -> Explanation:
         """Explain a recorded decision using the evidence captured in its run.
 
-        Builds the `ExplanationContext` from the run's live `Execution` and the
-        evidence the decision (or its factors) references ? or all of the run's
+        Builds the `ExplanationContext` from copies of the run's `Execution`, the
+        decision as it was recorded, and the evidence the decision (or its
+        factors) references ? or all of the run's
         evidence when it references none ? then calls `explain`.
 
         Args:
-            request: A decision recorded with `record_decision` and the audience.
+            request: The ID of a decision recorded with `record_decision`, and
+                the audience.
             run: The decision's run; defaults to the current run. Pass it
                 explicitly after an instrumented call has returned (see
                 `collect_runs`).
 
         Raises:
-            ValueError: If the decision belongs to a different run.
+            ValueError: If the decision was not recorded in the run.
         """
         target = self._require_run(run)
-        decision = request.decision
-        if _scope(decision.context) != _scope(target.execution.context):
+        decision = next(
+            (
+                item.model_copy(deep=True)
+                for item in target._artifacts
+                if isinstance(item, Decision) and item.id == request.decision_id
+            ),
+            None,
+        )
+        if decision is None:
             raise ValueError("decision does not belong to the given run")
         referenced = set(decision.evidence_ids)
         for factor in decision.factors:
             referenced.update(factor.evidence_ids)
-        evidence = [item for item in target.evidence if not referenced or item.id in referenced]
+        evidence = [
+            item.model_copy(deep=True)
+            for item in target._artifacts
+            if isinstance(item, Evidence) and (not referenced or item.id in referenced)
+        ]
         return await self.explain(
             ExplanationContext(
                 execution=target.execution,
@@ -1367,7 +1356,7 @@ class XAIRuntime:
         records.append(item)
         await self._publish(event)
         await self._persist_if_finished(run)
-        return item
+        return item.model_copy(deep=True)
 
     async def _captured(self, event: CanonicalEvent) -> bool:
         capture = self.registry.get(CapturePolicy)
@@ -1402,18 +1391,18 @@ class XAIRuntime:
     async def _semantic(self, run: Run, artifact: ArtifactT) -> ArtifactT:
         self._require_run(run)
         if not isinstance(artifact.context, ExecutionContext) or _scope(artifact.context) != _scope(
-            run.execution.context
+            run._execution.context
         ):
             raise ValueError("artifact context does not match the active execution")
         artifact = self._sanitize_model(artifact)
-        if _scope(artifact.context) != _scope(run.execution.context):
+        if _scope(artifact.context) != _scope(run._execution.context):
             raise ValueError("artifact context contains an unsafe identifier")
         if not self.plugins.plugins and self.config.failure_mode is FailureMode.STRICT:
             raise XAIInstrumentationError("strict mode requires a plugin for semantic artifacts")
-        run.artifacts.append(artifact)
+        run._artifacts.append(artifact)
         if self.plugins.plugins:
-            await self._run_operation(lambda: self.plugins.record(artifact))
-        return artifact
+            await self._run_operation(lambda: self.plugins.record(artifact.model_copy(deep=True)))
+        return artifact.model_copy(deep=True)
 
     def _sanitize_value(self, value: object) -> JsonValue:
         return sanitize_value(
@@ -1455,8 +1444,8 @@ class XAIRuntime:
     async def _persist_if_finished(self, run: Run) -> None:
         # Records added after `finish_run` (e.g. an approval made outside the graph)
         # must not leave the stored Execution behind the in-memory one.
-        if run.execution.ended_at is not None:
-            await self._write(run.execution)
+        if run._execution.ended_at is not None:
+            await self._write(run._execution)
 
     async def _call_optional(
         self, capability: type[Any], method: str, *, lifecycle: bool = False
@@ -1518,8 +1507,6 @@ class XAIRuntime:
                 scope = self._run_scopes.get(target)
             if scope is None:
                 raise ValueError("run is not owned by this runtime")
-            if _scope(target.execution.context) != scope:
-                raise ValueError("run execution context has changed")
         return target
 
     def _require_run(self, run: Run | None) -> Run:

@@ -58,6 +58,6 @@ async def test_create_agent_runs_are_captured_end_to_end() -> None:
     )
     assert [decision.selected_action for decision in run.decisions] == ["ESCALATE"]
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision=run.decisions[0]), run=run
+        ExplanationRequest(decision_id=run.decisions[0].id), run=run
     )
     assert explanation.summary == "The escalation decision selected 'ESCALATE'."

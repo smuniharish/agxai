@@ -15,7 +15,7 @@ import pytest
 
 from agxai import (
     Audience,
-    DecisionFactor,
+    DecisionFactorInput,
     DecisionInput,
     EvidenceInput,
     ExplanationRequest,
@@ -36,7 +36,9 @@ async def recorded():
         DecisionInput(
             selected_action="HUMAN_REVIEW",
             evidence_ids=[score.id],
-            factors=[DecisionFactor(name="fraud_risk_score", value=0.91, evidence_ids=[score.id])],
+            factors=[
+                DecisionFactorInput(name="fraud_risk_score", value=0.91, evidence_ids=[score.id])
+            ],
         ),
         run=run,
     )
@@ -49,7 +51,7 @@ async def test_only_internal_audiences_see_the_score(recorded, audience) -> None
     runtime, run, decision = recorded
 
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision=decision, audience=audience), run=run
+        ExplanationRequest(decision_id=decision.id, audience=audience), run=run
     )
 
     if audience == Audience.END_USER:

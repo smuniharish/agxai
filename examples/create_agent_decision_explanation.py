@@ -24,7 +24,7 @@ from langchain_core.tools import tool
 
 from agxai import (
     Audience,
-    DecisionFactor,
+    DecisionFactorInput,
     DecisionInput,
     DecisionType,
     EvidenceInput,
@@ -73,12 +73,12 @@ class DecisionRecorder(AgentMiddleware):
                 candidate_actions=["ESCALATE_FOR_REVIEW", "NO_ACTION"],
                 evidence_ids=[item.id for item in evidence],
                 factors=[
-                    DecisionFactor(
+                    DecisionFactorInput(
                         name="fraud_risk_score",
                         value=score,
                         evidence_ids=[item.id for item in evidence],
                     ),
-                    DecisionFactor(name="escalation_threshold", value=self.threshold),
+                    DecisionFactorInput(name="escalation_threshold", value=self.threshold),
                 ],
             )
         )
@@ -113,7 +113,7 @@ async def main() -> None:
         ],
     )
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision=run.decisions[-1], audience=Audience.END_USER), run=run
+        ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.END_USER), run=run
     )
     show("Explanation", explanation.model_dump(mode="json", include={"summary", "reasons"}))
 

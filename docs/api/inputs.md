@@ -29,36 +29,44 @@ validated, serialized, or stored.
 Request models are frozen, reject unknown fields, and reject `NaN` and infinite
 numbers. Names such as `selected_action` and `tool_name` must be non-empty, and
 scores such as `confidence` must be between 0 and 1. Validation uses Pydantic's
-default lax mode, so an enum may be passed as its string value. `metadata`
-accepts any values; the runtime sanitizes it to JSON before it is stored,
-emitted, or given to plugins. All classes on this page are importable from
-`agxai` and `agxai.core`.
+default lax mode, so an enum may be passed as its string value. All classes on
+this page are importable from `agxai` and `agxai.core`.
 
 ## Immutability
 
-A request cannot be changed into one that fails its own validation:
+A request is deeply immutable: neither it nor any value it holds can change
+after construction, and it shares no mutable object with the caller.
 
-- Every field rejects reassignment.
+- Every field, including those of nested request models, rejects reassignment.
 - Collection fields such as `candidate_actions`, `evidence_ids`, `factors`,
   and `documents` are tuples. Any sequence is accepted and copied into a new
-  tuple, so later changes to the caller's list do not reach the request. JSON
-  output and the JSON schema still use arrays.
+  tuple.
+- Nested values are frozen request models: `DecisionFactorInput`,
+  `RetrievedDocumentInput`, and `SourceReferenceInput`. The runtime records
+  each as the matching canonical model (`DecisionFactor`, `RetrievedDocument`,
+  `SourceReference`).
+- Free-form data is held as `FrozenJson`, in which JSON objects are read-only
+  mappings and arrays are tuples. `metadata` and the `StateDeltaInput` states
+  accept any values and are converted, when the request is built, to JSON with
+  `sanitize_value`: credential-named keys are redacted and unsupported objects
+  become a type-only marker. A factor's `value` must already be JSON.
+- `ExplanationRequest` names the decision by `decision_id`, so it holds no
+  record that could change.
 
-Immutability is shallow by design, not deep:
+Reading a field therefore returns tuples and read-only mappings; changing one
+raises `TypeError` or `AttributeError`. Serialization returns plain JSON
+(dicts and lists), the JSON schema uses objects and arrays, and requests
+compare equal, hash, copy, and pickle by value.
 
-- Nested canonical models (`DecisionFactor`, `RetrievedDocument`,
-  `SourceReference`, and the `Decision` in an `ExplanationRequest`) are the
-  instances the caller passed. They validate attribute assignment but are not
-  frozen.
-- `metadata` is a new dict, but its values are the caller's objects.
-- `StateDeltaInput.before` and `.after` are framework state, held by reference.
-- Requests are not hashable, because `metadata` is a dict.
+## Runs and recorded records
 
-The runtime does not depend on any of these staying unchanged. When an
-operation is called, it builds the record from a re-validated, sanitized deep
-copy of the request. A recorded value never shares a mutable object with the
-request or with anything the caller holds, and an in-place change that broke a
-nested model's validation is rejected at that point.
+`record_*` methods return a copy of what they recorded, and every `Run`
+property (`execution`, `artifacts`, `evidence`, `decisions`) returns a copy
+taken when it is read. Plugins receive their own copy too. Changing any of
+these never changes the run, its stored `Execution`, or a later explanation:
+only the runtime changes a run. `explain_decision` explains the decision as it
+was recorded in the run, and raises `ValueError` if the run recorded no
+decision with that ID.
 
 ## Canonical models as input
 
@@ -75,7 +83,11 @@ IDs, timestamps, and context.
 
 ::: agxai.core.inputs.EvidenceInput
 
+::: agxai.core.inputs.SourceReferenceInput
+
 ::: agxai.core.inputs.DecisionInput
+
+::: agxai.core.inputs.DecisionFactorInput
 
 ::: agxai.core.inputs.MemoryInput
 
@@ -91,6 +103,8 @@ IDs, timestamps, and context.
 
 ::: agxai.core.inputs.RetrievalInput
 
+::: agxai.core.inputs.RetrievedDocumentInput
+
 ::: agxai.core.inputs.CheckpointInput
 
 ::: agxai.core.inputs.HumanInteractionInput
@@ -98,3 +112,7 @@ IDs, timestamps, and context.
 ## Explanations
 
 ::: agxai.core.inputs.ExplanationRequest
+
+## Free-form values
+
+::: agxai.core.inputs.FrozenJson

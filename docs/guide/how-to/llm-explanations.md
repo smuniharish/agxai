@@ -97,7 +97,7 @@ from agxai import ExplanationRequest
 
 try:
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision=decision, audience=audience), run=run
+        ExplanationRequest(decision_id=decision.id, audience=audience), run=run
     )
 except XAIInstrumentationError:
     from agxai import AttributionEngine, ExplanationContext, PolicyProvider, XAIRuntime

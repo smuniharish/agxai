@@ -25,13 +25,13 @@ from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 
 from agxai import (
-    DecisionFactor,
+    DecisionFactorInput,
     DecisionInput,
     DecisionType,
     EvidenceInput,
     EvidenceType,
     ExplanationRequest,
-    SourceReference,
+    SourceReferenceInput,
     XAIRuntime,
 )
 
@@ -96,7 +96,9 @@ async def decide(state: Support) -> Support:
                 evidence_type=EvidenceType.RETRIEVAL_DOCUMENT,
                 summary=f"Policy passage {document.document_id} (rank {document.rank}).",
                 content_reference=document.content_reference,
-                source=SourceReference(source_id=retrieval.retriever_id, source_type="retriever"),
+                source=SourceReferenceInput(
+                    source_id=retrieval.retriever_id, source_type="retriever"
+                ),
                 confidence=document.score,
             )
         )
@@ -118,8 +120,12 @@ async def decide(state: Support) -> Support:
             candidate_actions=["APPROVE_REFUND", "DENY_REFUND", "ESCALATE"],
             evidence_ids=[evidence[0].id, delivery.id],
             factors=[
-                DecisionFactor(name="days_since_delivery", value=12, evidence_ids=[delivery.id]),
-                DecisionFactor(name="refund_window_days", value=30, evidence_ids=[evidence[0].id]),
+                DecisionFactorInput(
+                    name="days_since_delivery", value=12, evidence_ids=[delivery.id]
+                ),
+                DecisionFactorInput(
+                    name="refund_window_days", value=30, evidence_ids=[evidence[0].id]
+                ),
             ],
         )
     )
@@ -165,7 +171,7 @@ async def main() -> None:
         ),
     )
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision=run.decisions[0], audience="end_user"), run=run
+        ExplanationRequest(decision_id=run.decisions[0].id, audience="end_user"), run=run
     )
     show(
         "Explanation",

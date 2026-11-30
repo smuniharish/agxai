@@ -9,8 +9,10 @@ handled.
 
 ## Runs
 
-A `Run` is the in-memory handle on one execution. It holds the live `Execution`
-and semantic records such as `run.evidence` and `run.decisions`.
+A `Run` is the in-memory handle on one execution. Only the runtime changes its
+`Execution` and semantic records; `run.execution`, `run.artifacts`,
+`run.evidence`, and `run.decisions` each return a copy taken when read, and
+every `record_*` method returns a copy of what it recorded.
 
 - **`start_run(config, continuation_of=...)`** builds the `ExecutionContext`
   from a config mapping (`metadata` / `configurable`, compatible with LangChain),
@@ -19,11 +21,12 @@ and semantic records such as `run.evidence` and `run.decisions`.
 - **`record_*` methods** each take one [request model](../api/inputs.md), such
   as `DecisionInput`, and create one canonical record from it. Every method
   follows the same pipeline: the request is validated when it is constructed;
-  the runtime resolves the run (`run=` or `current_run`) and takes the
+  because requests are deeply immutable, it cannot change afterwards; the
+  runtime resolves the run (`run=` or `current_run`) and takes the
   `ExecutionContext` from it; it generates the record's `id` and `timestamp`;
-  it builds the record from a re-validated, sanitized deep copy of the request,
-  so the record shares no mutable object with it; and it records the
-  result through the shared path described below. Execution records
+  it builds the record from the request's JSON form and sanitizes it, so the
+  record shares no object with the request; and it records the result
+  through the shared path described below. Execution records
   (nodes, state changes, tools, retrievals, checkpoints, human interactions)
   are added to the `Execution` and emitted as events, unless the
   [capture policy](../guide/concepts/policies.md#capture-policy) drops them. Semantic

@@ -13,10 +13,10 @@ decision = await runtime.record_decision(
         candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW", "AUTO_DECLINE"],
         evidence_ids=[score.id, threshold.id],
         factors=[
-            DecisionFactor(
+            DecisionFactorInput(
                 name="fraud_risk_score", value=0.91, weight=0.8, evidence_ids=[score.id]
             ),
-            DecisionFactor(
+            DecisionFactorInput(
                 name="review_threshold",
                 value=0.8,
                 weight=0.2,
@@ -35,7 +35,7 @@ decision = await runtime.record_decision(
 | `selected_action` | The action that was taken. |
 | `decision_type` | `routing`, `classification`, `tool_selection`, `approval`, `rejection`, `escalation`, `hitl`, `final_response`, `custom` (the default), or your own string. |
 | `candidate_actions` | Every action that was considered, including the selected one. |
-| `factors` | Named inputs to the choice. Each `DecisionFactor` has a `name`, a JSON-safe `value`, an optional `weight`, and optional `evidence_ids`. |
+| `factors` | Named inputs to the choice. Each `DecisionFactorInput` has a `name`, a JSON-safe `value`, an optional `weight`, and optional `evidence_ids`. |
 | `evidence_ids` | The [evidence](evidence.md) the decision relied on. |
 | `provenance_ids` | IDs of related [provenance links](provenance.md). |
 | `policy_references` | Identifiers of business rules or policies that were applied. |
@@ -96,7 +96,7 @@ with runtime.collect_runs() as runs:
     await graph.ainvoke(payload)
 (run,) = runs
 explanation = await runtime.explain_decision(
-    ExplanationRequest(decision=run.decisions[-1], audience=Audience.AUDITOR), run=run
+    ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.AUDITOR), run=run
 )
 ```
 

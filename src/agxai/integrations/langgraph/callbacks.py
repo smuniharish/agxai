@@ -19,13 +19,13 @@ from pydantic import BaseModel
 from agxai.core.inputs import (
     NodeExecutionInput,
     RetrievalInput,
+    RetrievedDocumentInput,
     StateDeltaInput,
     ToolExecutionInput,
 )
 from agxai.core.models import (
     ExecutionStatus,
     FailureMode,
-    RetrievedDocument,
     ToolStatus,
     utc_now,
 )
@@ -134,7 +134,7 @@ def _document_score(metadata: Mapping[str, Any]) -> float | None:
     return None
 
 
-def retrieved_document(document: Document, rank: int) -> RetrievedDocument:
+def retrieved_document(document: Document, rank: int) -> RetrievedDocumentInput:
     """Describe a LangChain ``Document`` by reference: ID, rank, score, and source.
 
     The document ID is the first of ``document.id``, ``metadata["id"]``,
@@ -144,7 +144,7 @@ def retrieved_document(document: Document, rank: int) -> RetrievedDocument:
     metadata = document.metadata
     source = metadata.get("source")
     identifier = document.id or metadata.get("id") or source or rank
-    return RetrievedDocument(
+    return RetrievedDocumentInput(
         document_id=str(identifier),
         rank=rank,
         score=_document_score(metadata),

@@ -125,7 +125,7 @@ async def main() -> None:
     print([f"{node.node_id}: {node.status}" for node in run.execution.nodes])
 
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision=run.decisions[0], audience=Audience.AUDITOR),
+        ExplanationRequest(decision_id=run.decisions[0].id, audience=Audience.AUDITOR),
         run=run,
     )
     print(explanation.summary)

@@ -37,7 +37,7 @@ except BaseException as error:
     await runtime.finish_run(run, error)
     raise
 await runtime.finish_run(run)
-explanation = await runtime.explain_decision(ExplanationRequest(decision=decision), run=run)
+explanation = await runtime.explain_decision(ExplanationRequest(decision_id=decision.id), run=run)
 ```
 
 Never combine a manual run with an instrumented call for the same work.
