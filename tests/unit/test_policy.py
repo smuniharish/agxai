@@ -1,5 +1,7 @@
 import dataclasses
 import json
+import logging
+from collections.abc import Iterator, Mapping
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from enum import Enum, IntEnum
@@ -20,6 +22,7 @@ from agxai.policy import (
     DefaultPolicyProvider,
     is_sensitive_key,
     sanitize_mapping,
+    sanitize_model,
     sanitize_value,
 )
 from tests.helpers import context, execution
@@ -184,6 +187,134 @@ def test_mapping_keys_become_strings_and_credentials_are_withheld() -> None:
     }
 
 
+def test_credentials_in_strings_urls_exceptions_and_object_representations_are_redacted() -> None:
+    class UnsafeRepresentation:
+        def __repr__(self) -> str:
+            return "password=OBJECT_PASSWORD_456"
+
+    captured = sanitize_value(
+        {
+            "text": "Authorization: Bearer BEARER_SECRET_123",
+            "url": "https://alice:URL_PASSWORD_123@example.test/path?api_key=URL_TOKEN_456",
+            "exception": ValueError("password=EXCEPTION_PASSWORD_123"),
+            "object": UnsafeRepresentation(),
+        }
+    )
+
+    serialized = json.dumps(captured)
+    for secret in (
+        "BEARER_SECRET_123",
+        "URL_PASSWORD_123",
+        "URL_TOKEN_456",
+        "EXCEPTION_PASSWORD_123",
+        "OBJECT_PASSWORD_456",
+    ):
+        assert secret not in serialized
+
+
+def test_credentials_in_quoted_json_strings_are_fully_redacted() -> None:
+    value = (
+        '{"password": "value with spaces and \\"quoted\\" text", "accessToken": "JSON_TOKEN_983"}'
+    )
+
+    captured = sanitize_value(value)
+
+    assert isinstance(captured, str)
+    assert "value with spaces" not in captured
+    assert "quoted" not in captured
+    assert "JSON_TOKEN_983" not in captured
+    assert captured.count(REDACTED) == 2
+    assert sanitize_value(captured) == captured
+
+
+@pytest.mark.parametrize("scheme", ["Basic", "Bearer", "Token"])
+def test_authorization_header_schemes_withhold_the_entire_credential(scheme: str) -> None:
+    captured = sanitize_value(f"Authorization: {scheme} HEADER_CREDENTIAL_815")
+
+    assert isinstance(captured, str)
+    assert "HEADER_CREDENTIAL_815" not in captured
+    assert sanitize_value(captured) == captured
+
+
+def test_cookie_and_digest_header_lines_do_not_leak_later_fields() -> None:
+    headers = (
+        "Cookie: user=alice; session=COOKIE_SECRET_815\n"
+        'Authorization: Digest username="alice", response="DIGEST_SECRET_815"\n'
+        "Accept: application/json"
+    )
+
+    captured = sanitize_value(headers)
+
+    assert isinstance(captured, str)
+    assert "COOKIE_SECRET_815" not in captured
+    assert "DIGEST_SECRET_815" not in captured
+    assert "Accept: application/json" in captured
+    assert sanitize_value(captured) == captured
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_unterminated_quoted_credential_is_withheld(quote: str) -> None:
+    captured = sanitize_value(f"password={quote}UNFINISHED_SECRET with spaces\\")
+
+    assert isinstance(captured, str)
+    assert "UNFINISHED_SECRET" not in captured
+    assert sanitize_value(captured) == captured
+
+
+def test_failed_container_serialization_never_uses_exception_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class BrokenMapping(Mapping[str, object]):
+        def __getitem__(self, key: str) -> object:
+            raise RuntimeError("password=MAPPING_SECRET")
+
+        def __iter__(self) -> Iterator[str]:
+            yield "password"
+            raise RuntimeError("password=MAPPING_SECRET")
+
+        def __len__(self) -> int:
+            return 1
+
+    @dataclasses.dataclass
+    class BrokenDataclass:
+        password: str
+
+        def __getattribute__(self, name: str) -> object:
+            if name == "password":
+                raise RuntimeError("password=DATACLASS_SECRET")
+            return super().__getattribute__(name)
+
+    with caplog.at_level(logging.WARNING, logger="agxai.policy.defaults"):
+        captured = sanitize_value([BrokenMapping(), BrokenDataclass("DATACLASS_SECRET")])
+
+    assert captured == [
+        {"[unserializable mapping]": REDACTED},
+        "<unserializable: BrokenDataclass>",
+    ]
+    assert "MAPPING_SECRET" not in caplog.text
+    assert "DATACLASS_SECRET" not in caplog.text
+
+
+def test_redacting_credentials_in_free_text_is_idempotent() -> None:
+    captured = sanitize_value("Authorization: Bearer TOKEN_ABC_123")
+
+    assert sanitize_value(captured) == captured
+
+
+def test_pii_and_custom_patterns_are_configurable() -> None:
+    captured = sanitize_value(
+        "Contact ana@example.test on +1 415 555 1234; customer CUST-839201",
+        redact_emails=True,
+        redact_phone_numbers=True,
+        patterns=(r"CUST-\d+",),
+    )
+
+    assert isinstance(captured, str)
+    assert "ana@example.test" not in captured
+    assert "415 555 1234" not in captured
+    assert "CUST-839201" not in captured
+
+
 json_like = st.recursive(
     st.none()
     | st.booleans()
@@ -310,3 +441,58 @@ def test_dotted_keys_are_sensitive_when_any_segment_is(first: str, second: str) 
     assert is_sensitive_key(f"{first}.{second}") is (
         is_sensitive_key(first) or is_sensitive_key(second)
     )
+
+
+class _Member(BaseModel):
+    child: "_Member | None" = None
+    items: list[object] = []
+    pair: tuple[str, ...] = ()
+    tags: frozenset[str] = frozenset()
+
+
+def test_unsupported_mapping_keys_are_replaced_by_a_type_marker() -> None:
+    cleaned = sanitize_mapping({("password=TUPLE_KEY_SECRET",): "value"})
+
+    assert cleaned == {"<unsupported key: tuple>": "value"}
+
+
+def test_model_sanitization_preserves_tuple_and_frozenset_members() -> None:
+    model = _Member(pair=("token=PAIR_SECRET_VALUE", "safe"), tags=frozenset({"safe"}))
+
+    cleaned = sanitize_model(model)
+
+    assert isinstance(cleaned.pair, tuple)
+    assert isinstance(cleaned.tags, frozenset)
+    assert cleaned.tags == frozenset({"safe"})
+    assert "PAIR_SECRET_VALUE" not in cleaned.model_dump_json()
+    assert model.pair[0] == "token=PAIR_SECRET_VALUE"
+
+
+def test_model_sanitization_rejects_self_referencing_models_without_leaking() -> None:
+    model = _Member(items=["password=CYCLE_SECRET"])
+    model.child = model
+
+    with pytest.raises(ValueError, match="failed validation or sanitization") as error:
+        sanitize_model(model)
+
+    assert "CYCLE_SECRET" not in str(error.value)
+
+
+def test_model_sanitization_rejects_self_referencing_member_collections() -> None:
+    items: list[object] = []
+    items.append(items)
+
+    with pytest.raises(ValueError, match="failed validation or sanitization"):
+        sanitize_model(_Member.model_construct(items=items))
+
+
+def test_model_sanitization_rejects_excessively_nested_members() -> None:
+    nested: list[object] = []
+    current = nested
+    for _ in range(40):
+        inner: list[object] = []
+        current.append(inner)
+        current = inner
+
+    with pytest.raises(ValueError, match="failed validation or sanitization"):
+        sanitize_model(_Member(items=nested))

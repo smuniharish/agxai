@@ -7,7 +7,7 @@ work with it once it is there. It covers:
 - recording evidence and decisions where the code decides;
 - explaining each decision per audience under a disclosure policy;
 - human-in-the-loop interrupts and approvals;
-- exporting to LangSmith, Langfuse, OpenTelemetry, or a database;
+- exporting to Langfuse, OpenTelemetry, or a database;
 - troubleshooting missing runs or explanations.
 
 [:material-github: View on GitHub](https://github.com/smuniharish/agxai/tree/master/agxai-skills/skills/agxai){ .md-button }
@@ -51,7 +51,7 @@ agxai/
 │   ├── langgraph.md                # graphs, sync nodes, prebuilt agents, middleware
 │   ├── human-in-the-loop.md        # interrupt and resume, approvals
 │   ├── disclosure.md               # per-audience and LLM-phrased explanations
-│   ├── exporting.md                # plugins, LangSmith, Langfuse, OpenTelemetry
+│   ├── exporting.md                # plugins, Langfuse, OpenTelemetry
 │   ├── failure-modes.md            # FAIL_OPEN, FAIL_CLOSED, STRICT, manual runs
 │   ├── API.md                      # imports, signatures, settings, records
 │   └── TROUBLESHOOTING.md          # symptoms, causes, fixes

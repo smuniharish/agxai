@@ -96,8 +96,6 @@ Install only the skills relevant to your stack:
 | --- | --- | --- | --- |
 | [Pydantic](https://github.com/pydantic/pydantic) | `pydantic` | Model and validate data with Pydantic. | `npx skills add https://github.com/pydantic/pydantic --skill pydantic` |
 | [LangChain skills](https://github.com/langchain-ai/langchain-skills) | `langchain-build-agent` | Build or modify Deep Agents, LangGraph, or LangChain apps. | `npx skills add langchain-ai/langchain-skills --skill langchain-build-agent --yes` |
-| [LangChain skills](https://github.com/langchain-ai/langchain-skills) | `langchain-agent-tracing` | Instrument and troubleshoot LangSmith tracing. | `npx skills add langchain-ai/langchain-skills --skill langchain-agent-tracing --yes` |
-| [LangChain skills](https://github.com/langchain-ai/langchain-skills) | `langchain-agent-monitoring` | Set up production monitoring and online evaluation with LangSmith. | `npx skills add langchain-ai/langchain-skills --skill langchain-agent-monitoring --yes` |
 | [LangChain skills](https://github.com/langchain-ai/langchain-skills) | `langchain-eval-engineering` | Design agent evaluations and benchmarks. | `npx skills add langchain-ai/langchain-skills --skill langchain-eval-engineering --yes` |
 | [Langfuse skills](https://github.com/langfuse/skills) | `langfuse` | Work with Langfuse tracing, prompts, datasets, and evaluation. | `npx skills add langfuse/skills --skill langfuse` |
 | [Langfuse skills](https://github.com/langfuse/skills) | `migrate-to-langfuse` | Migrate from another observability or evaluation platform. | `npx skills add langfuse/skills --skill migrate-to-langfuse` |

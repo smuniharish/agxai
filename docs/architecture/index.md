@@ -33,12 +33,12 @@ facts. See [Runtime](runtime.md) for behavior and failure handling.
 
 ## Design principles
 
-- **Observe, never interfere.** Instrumentation uses LangGraph's public
-  Runnable and callback APIs, does not patch LangGraph, and never changes
-  inputs, outputs, or exceptions.
+- **Observe, never steer.** Instrumentation uses LangGraph's public Runnable
+  and callback APIs without patching LangGraph. Configured failure modes can
+  raise instrumentation errors instead of allowing an operation to proceed.
 - **Facts, not reasoning.** Execution is captured. The basis of a decision is
-  recorded explicitly by the application. Private model reasoning is never
-  collected or inferred.
+  recorded explicitly by the application. Private model reasoning is not
+  requested or inferred; applications must keep it out of captured values.
 - **Safe by default.** Credential-named keys in supported captured values are
   redacted, explanations are policy-filtered or not returned at all, and LLM
   phrasing needs two opt-ins. See the [redaction limits](../guide/concepts/policies.md#redaction).
@@ -59,7 +59,7 @@ facts. See [Runtime](runtime.md) for behavior and failure handling.
 | `agxai.attribution` | `HybridAttribution`, `RuleBasedAttribution`, `EvidenceAttribution` |
 | `agxai.explanation` | `StructuredExplanationEngine`, `LLMExplanationEngine` |
 | `agxai.storage` | The `ProvenanceStore` base class, `InMemoryProvenanceStore`, `StoreFilter` |
-| `agxai.observability` | LangSmith, Langfuse, OpenTelemetry, and no-op adapters |
+| `agxai.observability` | OpenTelemetry, Langfuse, and no-op adapters |
 | `agxai.plugins` | `XAIPlugin`, `PluginManager` |
 
 Core classes are importable from the top-level `agxai` package; optional

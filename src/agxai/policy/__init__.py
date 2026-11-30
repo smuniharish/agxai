@@ -6,6 +6,7 @@ from .defaults import (
     DefaultPolicyProvider,
     is_sensitive_key,
     sanitize_mapping,
+    sanitize_model,
     sanitize_value,
 )
 
@@ -15,5 +16,6 @@ __all__ = [
     "DefaultPolicyProvider",
     "is_sensitive_key",
     "sanitize_mapping",
+    "sanitize_model",
     "sanitize_value",
 ]

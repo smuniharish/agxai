@@ -43,18 +43,20 @@ class LangfuseObservability(ObservabilityAdapter):
     ``input``, and the `correlation_fields` are its ``metadata``. All events of
     one run share one Langfuse trace (see `langfuse_trace_context`). The client
     batches and exports observations in the background. Without an injected
-    client the adapter uses ``langfuse.get_client()`` and owns it: `close` then
-    shuts it down. `flush` always flushes the client.
+    client the adapter uses the SDK's shared ``langfuse.get_client()``. Clients
+    are borrowed by default; set ``owns_client=True`` only when the caller
+    explicitly accepts responsibility for shutting down that client.
     """
 
     def __init__(
         self,
         client: Langfuse | None = None,
         *,
+        owns_client: bool = False,
         deduplication_window: int = DEFAULT_DEDUPLICATION_WINDOW,
     ) -> None:
         super().__init__(deduplication_window=deduplication_window)
-        self._owns_client = client is None
+        self._owns_client = owns_client
         self.client: Langfuse = (
             client if client is not None else optional_import("langfuse", "langfuse").get_client()
         )

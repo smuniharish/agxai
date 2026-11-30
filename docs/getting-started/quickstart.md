@@ -168,8 +168,7 @@ the graph call that executes the node.
   [disclosure policy](../guide/how-to/disclosure-policies.md).
 - Keep records in your database by subclassing `ProvenanceStore`, as in the
   [PostgreSQL store example](../examples/postgres-store.md), or forward them
-  to [LangSmith](../integrations/langsmith.md),
-  [Langfuse](../integrations/langfuse.md), or
+  to [Langfuse](../integrations/langfuse.md) or
   [OpenTelemetry](../integrations/opentelemetry.md).
 - Choose how much state to capture and how failures behave in
   [Configuration](configuration.md).

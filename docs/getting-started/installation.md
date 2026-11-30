@@ -41,12 +41,11 @@ by subclassing `FrameworkInstrumentor`; see
 ## Extras
 
 Combine extras as needed, for example
-`pip install "agxai[langgraph,langsmith,otel]"`:
+`pip install "agxai[langgraph,otel]"`:
 
 | Extra | Adds | Used by |
 | --- | --- | --- |
 | `langgraph` | `langgraph`, `langchain-core` | [LangGraph/LangChain instrumentation](../integrations/langgraph.md) |
-| `langsmith` | `langsmith` | [`LangSmithObservability`](../integrations/langsmith.md) |
 | `langfuse` | `langfuse` | [`LangfuseObservability`](../integrations/langfuse.md) |
 | `otel` | `opentelemetry-api`, `opentelemetry-sdk` | [`OpenTelemetryObservability`](../integrations/opentelemetry.md) |
 | `llm-openai` | `langchain-openai` | [LLM-phrased explanations](../guide/how-to/llm-explanations.md) |

@@ -46,7 +46,6 @@ from .explanation import LLMExplanationEngine, StructuredExplanationEngine
 from .integrations import FrameworkInstrumentor
 from .observability import (
     LangfuseObservability,
-    LangSmithObservability,
     NoOpObservability,
     OpenTelemetryObservability,
 )
@@ -93,7 +92,6 @@ __all__ = [
     "InMemoryProvenanceStore",
     "InterruptEvent",
     "LLMExplanationEngine",
-    "LangSmithObservability",
     "LangfuseObservability",
     "MemoryOperation",
     "NoOpObservability",

@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator, Mapping
+    from collections.abc import AsyncGenerator, Generator, Mapping
 
     from agxai.runtime import Run, XAIRuntime
 
@@ -33,7 +33,7 @@ class FrameworkInstrumentor[Target, Instrumented](ABC):
         ...
 
     @asynccontextmanager
-    async def capture(self, config: Mapping[str, Any] | None = None) -> AsyncIterator[Run]:
+    async def capture(self, config: Mapping[str, Any] | None = None) -> AsyncGenerator[Run, None]:
         """Capture an async call, reusing an existing run for nested calls."""
         if (active := self.runtime.current_run) is not None:
             yield active
@@ -55,7 +55,7 @@ class FrameworkInstrumentor[Target, Instrumented](ABC):
                 await self.runtime.finish_run(run)
 
     @contextmanager
-    def capture_sync(self, config: Mapping[str, Any] | None = None) -> Iterator[Run]:
+    def capture_sync(self, config: Mapping[str, Any] | None = None) -> Generator[Run, None, None]:
         """Capture a synchronous call, including calls made inside an event loop."""
         if (active := self.runtime.current_run) is not None:
             yield active

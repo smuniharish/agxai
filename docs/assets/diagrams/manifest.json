@@ -10,9 +10,8 @@
     "artifact-lineage.mmd": "1c619aa08cc0774c32b46d6f000636bda3160e60957bfed2ac6b86b4bb5c04df",
     "capture-pipeline.mmd": "4e93a327c153a94ae9054960a716d2f8af74015f78eb240c20563a529e0d74a9",
     "explanation-flow.mmd": "cbeca0e7328bdd71b200336c0a49ce5874d8e9c4dc17de1ca46ae65df0db8eaa",
-    "extensibility.mmd": "31970bd9fc9bd5ccff9a952ce8d967d09e65415bce8f035355e647071f6fe80d",
-    "langsmith-comparison.mmd": "6436a91ba6ee45c734aa719d0975e4624e01edd7e96e205005f8e13b368ccf13",
-    "observability-boundary.mmd": "1e7f5d311b0ae69db966ac59e219b17fa093172a2d9a5a07bacda2602f6cb071",
+    "extensibility.mmd": "79ce3befcacc576c574197ba8667547370626ba512dbbcffc13a0c6a81113c53",
+    "observability-boundary.mmd": "9a054bf5a4f2ea3452acb20c50a66ecb5ff4700efa958c2856ff72395468b223",
     "provenance-flow.mmd": "d221afb76294fe4eb31719af0815ad879e6aba30f58b6b8df749ae285ce2e41b",
     "runtime-flow.mmd": "cafde81040cebc9529fc90d07784ac2bbcf6cf159b9b758f1728ce995f75a1c4"
   }

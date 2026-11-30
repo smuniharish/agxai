@@ -13,7 +13,7 @@ shows the module where the class is defined.
 | [Canonical models](models.md) | Execution records, decision records, explanation records, events, and enumerations |
 | [Capabilities](contracts.md) | The capability abstract base classes, from `ProvenanceStore` to `ExplanationEngine` |
 | [Storage](storage.md) | `InMemoryProvenanceStore`, `StoreFilter` |
-| [Observability](observability.md) | LangSmith, Langfuse, OpenTelemetry, and no-op adapters, the adapter base class, helpers, and errors |
+| [Observability](observability.md) | OpenTelemetry, Langfuse, and no-op adapters, the adapter base class, helpers, and errors |
 | [Explanation engines](explanation.md) | `StructuredExplanationEngine`, `LLMExplanationEngine`, `ExplanationDraft` |
 | [Attribution engines](attribution.md) | `HybridAttribution`, `RuleBasedAttribution`, `EvidenceAttribution` |
 | [Policies](policy.md) | `DefaultCapturePolicy`, `DefaultPolicyProvider`, and the redaction helpers |

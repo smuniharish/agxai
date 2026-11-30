@@ -34,7 +34,6 @@ runtime.register(
 
 | Backend | Extra | Provider |
 | --- | --- | --- |
-| LangSmith | `agxai[langsmith]` | `LangSmithObservability(project_name="...")` |
 | Langfuse | `agxai[langfuse]` | `LangfuseObservability()` |
 | OpenTelemetry | `agxai[otel]` | `OpenTelemetryObservability(tracer_provider=...)` |
 

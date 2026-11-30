@@ -6,12 +6,10 @@ flowchart LR
     events["Canonical events"]:::core
     adapter["ObservabilityProvider<br/>built-in or custom"]:::adapter
     fields["xai.* correlation fields<br/>and event payload"]:::core
-    langsmith[("LangSmith")]:::backend
     langfuse[("Langfuse")]:::backend
     otel[("OpenTelemetry backend")]:::backend
 
     events --> adapter
     fields -.-> adapter
-    adapter --> langsmith
     adapter --> langfuse
     adapter --> otel

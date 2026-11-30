@@ -42,8 +42,11 @@ attribute, and the run ID groups the events.
 
 ## Lifecycle
 
-`await runtime.flush()` flushes the Langfuse client. `await runtime.close()` also shuts
-it down if the adapter created it. A client you pass in is never shut down.
+`await runtime.flush()` flushes the Langfuse client. The SDK's `get_client()`
+can return shared process-wide resources, so the adapter borrows clients by
+default and does not shut them down. Set `owns_client=True` only when your
+application is responsible for shutting down the client and any resources it
+shares; in that case `await runtime.close()` calls its `shutdown()`.
 
 ## Overhead
 

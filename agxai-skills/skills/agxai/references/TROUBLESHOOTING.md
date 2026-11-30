@@ -20,7 +20,7 @@ for error in runtime.errors:
 - [A value shows `"[not captured]"`](#a-value-shows-not-captured)
 - [Evidence and decisions are not in the store](#evidence-and-decisions-are-not-in-the-store)
 - [Timeouts](#timeouts)
-- [Nothing reaches LangSmith, Langfuse, or OpenTelemetry](#nothing-reaches-langsmith-langfuse-or-opentelemetry)
+- [Nothing reaches Langfuse or OpenTelemetry](#nothing-reaches-langfuse-or-opentelemetry)
 - [Custom store errors](#custom-store-errors)
 
 ## Missing optional framework
@@ -97,6 +97,9 @@ Explanations fail closed in every mode. The message names the step:
 - A section is withheld when the policy decision has `allowed=False`, lists
   the section in `denied_fields`, or has a non-empty `allowed_fields` that
   does not name it. Every withheld section is listed in `disclosure`.
+- If `withhold_related` is true (the default), a restriction withholds the
+  entire explanation. Set it false only to deliberately opt into partial
+  disclosure after reviewing inference risks.
 - Withholding `contributing_factors` also removes factor values from
   `reasons`.
 - An empty `supporting_evidence` with no disclosure note means the decision
@@ -124,7 +127,7 @@ an `XAIPlugin` subclass that persists them.
 means `max_concurrency` operations were already in flight. Check the backend's
 latency, then raise the timeout or the limit.
 
-## Nothing reaches LangSmith, Langfuse, or OpenTelemetry
+## Nothing reaches Langfuse or OpenTelemetry
 
 - Call `await runtime.flush()` before a short script exits, and `await runtime.close()`
   at shutdown.

@@ -85,7 +85,7 @@ decision was recorded in.
 means `max_concurrency` operations were already in flight. Check the backend's
 latency, then raise the timeout or the concurrency limit.
 
-## Nothing appears in LangSmith, Langfuse, or OpenTelemetry
+## Nothing appears in Langfuse or OpenTelemetry
 
 - Call `await runtime.flush()` before short scripts exit, and `await runtime.close()`
   at shutdown, so batched data is sent.

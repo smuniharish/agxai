@@ -5,6 +5,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from langchain_core.documents import Document
+from langgraph.constants import TAG_HIDDEN
 from langgraph.errors import GraphInterrupt
 from langgraph.types import Command, Interrupt
 from pydantic import BaseModel
@@ -95,7 +96,7 @@ async def test_only_langgraph_node_runs_are_tracked() -> None:
     hidden, unnamed, other, real = uuid4(), uuid4(), uuid4(), uuid4()
 
     await handler.on_chain_start(
-        {}, {}, run_id=hidden, metadata=node_metadata, tags=["langsmith:hidden"], name="node"
+        {}, {}, run_id=hidden, metadata=node_metadata, tags=[TAG_HIDDEN], name="node"
     )
     await handler.on_chain_start({}, {}, run_id=unnamed, metadata=node_metadata)
     await handler.on_chain_start({}, {}, run_id=other, metadata=node_metadata, name="helper")

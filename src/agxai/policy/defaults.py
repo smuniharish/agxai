@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
+import json
+import logging
 import math
 import re
 from collections.abc import Mapping
@@ -16,10 +18,18 @@ from uuid import UUID
 from pydantic import BaseModel, JsonValue
 
 from ..core.contracts import CapturePolicy, PolicyProvider
-from ..core.models import CanonicalEvent, ExplanationContext, PolicyAction, PolicyDecision
+from ..core.models import (
+    CanonicalEvent,
+    DecisionFactor,
+    ExplanationContext,
+    PolicyAction,
+    PolicyDecision,
+    StateChange,
+)
 
 REDACTED = "[not captured]"
-"""The value recorded in place of a credential-named key's value."""
+"""The value recorded in place of sensitive data."""
+logger = logging.getLogger(__name__)
 _MAX_DEPTH = 32
 _SENSITIVE_NAMES = frozenset(
     {
@@ -51,6 +61,62 @@ _SENSITIVE_NAMES = frozenset(
 )
 _SENSITIVE_SUFFIXES = tuple(f"_{name}" for name in _SENSITIVE_NAMES)
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_SENSITIVE_HEADER = re.compile(
+    r"""(?i)(\b(?:authorization|proxy[-_ ]?authorization|(?:set[-_ ]?)?cookie)\b"""
+    r"""["']?[ \t]*:[ \t]*)[^\r\n]*"""
+)
+_ASSIGNMENT = re.compile(
+    r"""(?i)(\b(?:access[-_ ]?token|api[-_ ]?key|auth[-_ ]?token|authorization|"""
+    r"""client[-_ ]?secret|connection[-_ ]?string|cookie|credential|dsn|jwt|"""
+    r"""passphrase|passwd|password|private[-_ ]?key|refresh[-_ ]?token|secret|"""
+    r"""session[-_ ]?token|token)\b["']?\s*[:=]\s*(?:(?:bearer|basic|token|jwt|api[-_]?key)\s+)?)"""
+    r"""("(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|"""
+    r"""\[not captured\]|[^\s,;&"'<>]+)"""
+)
+_AUTH_SCHEME = re.compile(r"(?i)\b(bearer|basic)\s+([a-z0-9._~+/\-=]{4,})")
+_URL_PASSWORD = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^\s/:@]+:)([^@\s/]+)(@)")
+_API_KEY = re.compile(r"(?i)\b(?:sk|pk)-[a-z0-9_-]{8,}\b")
+_EMAIL = re.compile(r"(?i)\b[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}\b")
+_PHONE = re.compile(r"(?<!\w)(?:\+\d[\d .()-]{7,}\d|\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4})(?!\w)")
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _RedactionOptions:
+    redact_emails: bool
+    redact_phone_numbers: bool
+    patterns: tuple[re.Pattern[str], ...]
+
+
+@lru_cache(maxsize=256)
+def _redaction_options(
+    redact_emails: bool, redact_phone_numbers: bool, patterns: tuple[str, ...]
+) -> _RedactionOptions:
+    return _RedactionOptions(
+        redact_emails=redact_emails,
+        redact_phone_numbers=redact_phone_numbers,
+        patterns=tuple(re.compile(pattern) for pattern in patterns),
+    )
+
+
+def _redact_text(value: str, options: _RedactionOptions) -> str:
+    def redact_assignment(match: re.Match[str]) -> str:
+        captured = match[2]
+        if captured.startswith(("'", '"')):
+            return f"{match[1]}{captured[0]}{REDACTED}{captured[0]}"
+        return match[0] if captured == REDACTED else f"{match[1]}{REDACTED}"
+
+    value = _URL_PASSWORD.sub(lambda match: f"{match[1]}{REDACTED}{match[3]}", value)
+    value = _SENSITIVE_HEADER.sub(lambda match: f"{match[1]}{REDACTED}", value)
+    value = _ASSIGNMENT.sub(redact_assignment, value)
+    value = _AUTH_SCHEME.sub(lambda match: f"{match[1]} {REDACTED}", value)
+    value = _API_KEY.sub(REDACTED, value)
+    if options.redact_emails:
+        value = _EMAIL.sub(REDACTED, value)
+    if options.redact_phone_numbers:
+        value = _PHONE.sub(REDACTED, value)
+    for pattern in options.patterns:
+        value = REDACTED.join(pattern.sub(REDACTED, part) for part in value.split(REDACTED))
+    return value
 
 
 @lru_cache(maxsize=4096)
@@ -71,49 +137,75 @@ def is_sensitive_key(key: str) -> bool:
     )
 
 
-def sanitize_value(value: object) -> JsonValue:
+def sanitize_value(
+    value: object,
+    *,
+    redact_emails: bool = False,
+    redact_phone_numbers: bool = False,
+    patterns: tuple[str, ...] = (),
+) -> JsonValue:
     """Convert a value to JSON-safe data while withholding obvious credentials.
 
     Mappings, sequences, sets, Pydantic models, and dataclasses are converted
     recursively, and any key accepted by `is_sensitive_key` has its value
-    replaced with ``"[not captured]"``. Datetimes, UUIDs, enums, decimals, and
-    paths become strings or their JSON value; non-finite floats become
-    ``"nan"``/``"inf"``/``"-inf"``; raw bytes are summarized by length; cycles
-    and nesting deeper than 32 levels are replaced with a marker. Anything else
-    is captured as its ``repr``.
+    replaced with ``"[not captured]"``. Obvious credential assignments,
+    authorization values, URL passwords, and common API-key shapes are also
+    redacted in strings. Optional email, phone, and caller-supplied regular
+    expression rules provide additional deterministic minimization.
 
-    This is credential minimization, not PII detection or a general redaction
-    engine.
+    Unsupported or unserializable objects are represented by a type-only
+    marker, never by their arbitrary representation. Cycles and excessive
+    nesting are bounded. Pattern matching cannot identify every secret or
+    piece of personal data; configure capture and disclosure accordingly.
     """
-    return _sanitize(value, 0, set())
+    options = _redaction_options(redact_emails, redact_phone_numbers, patterns)
+    return _sanitize(value, 0, set(), options)
 
 
-def sanitize_mapping[Key](value: Mapping[Key, object]) -> dict[str, JsonValue]:
+def sanitize_mapping[Key](
+    value: Mapping[Key, object],
+    *,
+    redact_emails: bool = False,
+    redact_phone_numbers: bool = False,
+    patterns: tuple[str, ...] = (),
+) -> dict[str, JsonValue]:
     """Sanitize a mapping with `sanitize_value`, returning string keys."""
-    return _sanitize_mapping(value, 0, set())
+    options = _redaction_options(redact_emails, redact_phone_numbers, patterns)
+    return _sanitize_mapping(value, 0, {id(value)}, options)
 
 
 def _sanitize_mapping[Key](
-    value: Mapping[Key, object], depth: int, active: set[int]
+    value: Mapping[Key, object], depth: int, active: set[int], options: _RedactionOptions
 ) -> dict[str, JsonValue]:
     result: dict[str, JsonValue] = {}
-    for key, item in value.items():
-        name = str(key)
-        result[name] = REDACTED if is_sensitive_key(name) else _sanitize(item, depth + 1, active)
+    try:
+        for key, item in value.items():
+            if isinstance(key, str | int | float | bool | UUID):
+                name = _redact_text(str(key), options)
+            else:
+                name = f"<unsupported key: {type(key).__name__}>"
+            result[name] = (
+                REDACTED if is_sensitive_key(name) else _sanitize(item, depth + 1, active, options)
+            )
+    except Exception:
+        logger.warning("Could not sanitize a mapping; its contents were withheld")
+        return {"[unserializable mapping]": REDACTED}
     return result
 
 
-def _sanitize(value: object, depth: int, active: set[int]) -> JsonValue:
+def _sanitize(value: object, depth: int, active: set[int], options: _RedactionOptions) -> JsonValue:
     if isinstance(value, Enum):
         value = value.value
-    if value is None or isinstance(value, str | bool | int):
+    if isinstance(value, str):
+        return _redact_text(value, options)
+    if value is None or isinstance(value, bool | int):
         return value
     if isinstance(value, float):
         return value if math.isfinite(value) else repr(value)
     if isinstance(value, datetime | date | time):
         return value.isoformat()
     if isinstance(value, UUID | Decimal | PurePath):
-        return str(value)
+        return _redact_text(str(value), options)
     if isinstance(value, bytes | bytearray | memoryview):
         return f"<{len(value)} bytes>"
     if depth >= _MAX_DEPTH:
@@ -122,28 +214,118 @@ def _sanitize(value: object, depth: int, active: set[int]) -> JsonValue:
         return "[circular reference]"
     active.add(id(value))
     try:
-        return _sanitize_container(value, depth, active)
+        return _sanitize_container(value, depth, active, options)
     finally:
         active.discard(id(value))
 
 
-def _sanitize_container(value: object, depth: int, active: set[int]) -> JsonValue:
+def _sanitize_container(
+    value: object, depth: int, active: set[int], options: _RedactionOptions
+) -> JsonValue:
     if isinstance(value, Mapping):
-        return _sanitize_mapping(value, depth, active)
+        return _sanitize_mapping(value, depth, active, options)
     if isinstance(value, list | tuple):
-        return [_sanitize(item, depth + 1, active) for item in value]
+        return [_sanitize(item, depth + 1, active, options) for item in value]
     if isinstance(value, set | frozenset):
-        return sorted((_sanitize(item, depth + 1, active) for item in value), key=repr)
+        return sorted(
+            (_sanitize(item, depth + 1, active, options) for item in value),
+            key=lambda item: json.dumps(item, sort_keys=True),
+        )
+    if isinstance(value, BaseException):
+        parts = [_sanitize(item, depth + 1, active, options) for item in value.args]
+        return " ".join(
+            item if isinstance(item, str) else json.dumps(item, sort_keys=True) for item in parts
+        )
     if isinstance(value, BaseModel):
         try:
-            dumped = value.model_dump(mode="json")
+            dumped = value.model_dump(mode="python", warnings="none")
         except Exception:
-            return repr(value)
-        return _sanitize_mapping(dumped, depth, active)
+            logger.warning(
+                "Could not serialize %s; its contents were withheld", type(value).__name__
+            )
+            return f"<unserializable: {type(value).__name__}>"
+        return _sanitize_mapping(dumped, depth, active, options)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        fields = {field.name: getattr(value, field.name) for field in dataclasses.fields(value)}
-        return _sanitize_mapping(fields, depth, active)
-    return repr(value)
+        try:
+            fields = {field.name: getattr(value, field.name) for field in dataclasses.fields(value)}
+        except Exception:
+            logger.warning(
+                "Could not serialize %s; its contents were withheld", type(value).__name__
+            )
+            return f"<unserializable: {type(value).__name__}>"
+        return _sanitize_mapping(fields, depth, active, options)
+    name = value.__name__ if isinstance(value, type) else type(value).__name__
+    return f"<unsupported: {name}>"
+
+
+def sanitize_model[ModelT: BaseModel](
+    model: ModelT,
+    *,
+    redact_emails: bool = False,
+    redact_phone_numbers: bool = False,
+    patterns: tuple[str, ...] = (),
+) -> ModelT:
+    """Validate and credential-minimize a copy of a canonical model."""
+    options = _redaction_options(redact_emails, redact_phone_numbers, patterns)
+    try:
+        return _sanitize_model(model, 0, set(), options)
+    except Exception:
+        raise ValueError(f"{type(model).__name__} failed validation or sanitization") from None
+
+
+def _sanitize_model[ModelT: BaseModel](
+    model: ModelT, depth: int, active: set[int], options: _RedactionOptions
+) -> ModelT:
+    if depth >= _MAX_DEPTH or id(model) in active:
+        raise ValueError("canonical model contains a cycle or excessive nesting")
+    active.add(id(model))
+    try:
+        model_type: type[ModelT] = model.__class__
+        values: dict[str, object] = {}
+        for name in model_type.model_fields:
+            value = getattr(model, name)
+            if (
+                name == "metadata"
+                or (isinstance(model, DecisionFactor) and name == "value")
+                or (isinstance(model, StateChange) and name in {"before", "after"})
+            ):
+                values[name] = _sanitize(value, 0, set(), options)
+            else:
+                values[name] = _sanitize_model_member(value, depth + 1, active, options)
+        if isinstance(model, DecisionFactor) and is_sensitive_key(model.name):
+            values["value"] = REDACTED
+        return model_type.model_validate(values)
+    finally:
+        active.remove(id(model))
+
+
+def _sanitize_model_member(
+    value: object, depth: int, active: set[int], options: _RedactionOptions
+) -> object:
+    if depth >= _MAX_DEPTH:
+        raise ValueError("canonical model contains excessive nesting")
+    if isinstance(value, BaseModel):
+        return _sanitize_model(value, depth, active, options)
+    if isinstance(value, Mapping):
+        return _sanitize_mapping(value, 0, {id(value)}, options)
+    if isinstance(value, list | tuple | set | frozenset):
+        if id(value) in active:
+            raise ValueError("canonical model contains a cycle")
+        active.add(id(value))
+        try:
+            items = [_sanitize_model_member(item, depth + 1, active, options) for item in value]
+            if isinstance(value, list):
+                return items
+            if isinstance(value, tuple):
+                return tuple(items)
+            if isinstance(value, set):
+                return set(items)
+            return frozenset(items)
+        finally:
+            active.remove(id(value))
+    if isinstance(value, Enum | UUID | date | datetime | time | bool | int | float):
+        return value
+    return _sanitize(value, 0, set(), options)
 
 
 class DefaultCapturePolicy(CapturePolicy):
@@ -161,11 +343,12 @@ class DefaultCapturePolicy(CapturePolicy):
 
 
 class DefaultPolicyProvider(PolicyProvider):
-    """Record that private memory and raw content are never exposed.
+    """Apply default restrictions on private memory and raw content.
 
-    The built-in explanation engines never read raw content or private memory,
-    so the denied fields document that guarantee in every `PolicyDecision`. To
-    withhold whole explanation sections from an audience, deny ``reasons``,
+    Built-in engines do not deliberately include these fields in explanations
+    or model prompts. They may inspect private memory identifiers and
+    references to filter known restricted values from other fields. To withhold
+    whole explanation sections from an audience, deny ``reasons``,
     ``contributing_factors``, or ``supporting_evidence`` in your own provider.
     """
 
@@ -185,6 +368,7 @@ class DefaultPolicyProvider(PolicyProvider):
             denied_fields={"private_memory", "raw_content", "content_reference"}
             if exposing
             else set(),
+            withhold_related=False,
             reason="Private memory and raw content are withheld by default."
             if exposing
             else "Allowed; only exposure is restricted by default.",

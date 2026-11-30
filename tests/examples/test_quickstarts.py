@@ -52,7 +52,6 @@ def test_quickstart_prints_the_documented_output(
             sys.executable,
             "-W",
             "error",
-            # langsmith, a LangChain dependency, still calls this Python 3.14 deprecation.
             "-W",
             "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning",
             str(script),

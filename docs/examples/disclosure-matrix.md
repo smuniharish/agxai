@@ -14,6 +14,8 @@ uv run python examples/explanation_disclosure_matrix.py
 
 `PermissivePolicy` discloses everything to everyone. `AudienceScopedPolicy`
 gives business and end-user audiences the outcome and reasons only:
+this example explicitly opts into partial disclosure with
+`withhold_related=False`. Review all authorized fields for inference risks.
 
 ```python
 RESTRICTED = frozenset({Audience.BUSINESS, Audience.END_USER})
@@ -29,6 +31,7 @@ class AudienceScopedPolicy(PolicyProvider):
             allowed=True,
             audience=context.audience,
             denied_fields={"contributing_factors", "supporting_evidence"} if restricted else set(),
+            withhold_related=False,
             reason="Outcome and reasons only." if restricted else "Full disclosure.",
         )
 ```
@@ -58,39 +61,18 @@ end_user   audience-scoped  structured       0        0  The routing decision se
 8 combinations checked; every row matched its disclosure policy.
 ```
 
-## Output with a live model
+## Optional live model
 
 With `OPENAI_API_KEY` set, each combination also runs through
-`LLMExplanationEngine`. Real output from a live OpenAI-compatible chat model:
-
-```text
-audience   policy           engine     factors evidence  summary
-developer  permissive       structured       4        2  The routing decision selected 'MANUAL_REVIEW'.  [0.00s]
-developer  permissive       llm              4        2  Manual review is required.  [3.59s]
-developer  audience-scoped  structured       4        2  The routing decision selected 'MANUAL_REVIEW'.  [0.00s]
-developer  audience-scoped  llm              4        2  Manual review required.  [2.84s]
-auditor    permissive       structured       4        2  The routing decision selected 'MANUAL_REVIEW'.  [0.00s]
-auditor    permissive       llm              4        2  Manual review is required.  [3.34s]
-auditor    audience-scoped  structured       4        2  The routing decision selected 'MANUAL_REVIEW'.  [0.00s]
-auditor    audience-scoped  llm              4        2  Manual review is required.  [2.15s]
-business   permissive       structured       4        2  The routing decision selected 'MANUAL_REVIEW'.  [0.00s]
-business   permissive       llm              4        2  Route the application to manual review.  [3.48s]
-business   audience-scoped  structured       0        0  The routing decision selected 'MANUAL_REVIEW'.  [0.00s]
-business   audience-scoped  llm              0        0  Route to manual review.  [3.11s]
-end_user   permissive       structured       4        2  The routing decision selected 'MANUAL_REVIEW'.  [0.00s]
-end_user   permissive       llm              4        2  Your application has been routed for manual review.  [2.74s]
-end_user   audience-scoped  structured       0        0  The routing decision selected 'MANUAL_REVIEW'.  [0.00s]
-end_user   audience-scoped  llm              0        0  Manual review  [2.03s]
-
-16 combinations checked; every row matched its disclosure policy.
-```
+`LLMExplanationEngine`. The model must copy the approved summary exactly and
+select only approved reasons. A nonconforming response fails the script.
 
 ## What to notice
 
 - **The policy, not the engine, decides disclosure.** The LLM rows withhold
   exactly what the structured rows withhold, because withheld sections never
   reach the model.
-- **The model phrases, it does not decide.** Its summaries vary in wording, but
-  attribution and evidence counts are identical to the deterministic engine's.
+- **The model selects, it does not authorize or paraphrase.** Accepted summaries,
+  attribution and evidence match the deterministic engine's.
 - **Run it in CI.** The assertions make the script a regression test for your
   policies; see [Test disclosure policies](../guide/how-to/disclosure-policies.md).

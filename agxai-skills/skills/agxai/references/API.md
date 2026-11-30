@@ -157,7 +157,7 @@ Top-level records have an `id`, a `timestamp`, and a `context`
 | `Decision` | `decision_type`, `selected_action`, `candidate_actions`, `factors`, `evidence_ids`, `provenance_ids`, `policy_references`, `confidence`, `uncertainty` |
 | `Explanation` | `audience`, `summary`, `reasons`, `supporting_evidence`, `contributing_factors`, `disclosure` |
 | `AttributionResult` | `subject_id`, `method`, `contributions`, `normalized`, `confidence` |
-| `PolicyDecision` | `policy_id`, `action`, `allowed`, `audience`, `reason`, `allowed_fields`, `denied_fields` |
+| `PolicyDecision` | `policy_id`, `action`, `allowed`, `audience`, `reason`, `allowed_fields`, `denied_fields`, `withhold_related` |
 | `ProvenanceLink` | `source_id`, `target_id`, `relation` |
 
 ## Enumerations
@@ -182,7 +182,7 @@ capability is an abstract base class: a provider must subclass it, or
 | Capability | Default | Contract |
 | --- | --- | --- |
 | `ProvenanceStore` | `InMemoryProvenanceStore` | Implement `write`, `get`, `query`, `parents`, `children`, `delete_run`; `lineage` and `close` are inherited. Verify with `agxai.testing.ProvenanceStoreContract`. |
-| `ObservabilityProvider` | `NoOpObservability` | Implement `async emit(event)`; `flush` and `close` are optional. Built in: `LangSmithObservability(client=None, *, project_name=None)`, `LangfuseObservability(client=None)`, `OpenTelemetryObservability(tracer=None, *, tracer_provider=None, owns_provider=False)` |
+| `ObservabilityProvider` | `NoOpObservability` | Implement `async emit(event)`; `flush` and `close` are optional. Built in: `LangfuseObservability(client=None, *, owns_client=False)`, `OpenTelemetryObservability(tracer=None, *, tracer_provider=None, owns_provider=False)` |
 | `PolicyProvider` | `DefaultPolicyProvider` | Implement `async evaluate(context: ExplanationContext, action: PolicyAction) -> PolicyDecision` |
 | `CapturePolicy` | `DefaultCapturePolicy` | Implement `async evaluate(event: CanonicalEvent) -> PolicyDecision`; `allowed=False` drops the event. |
 | `AttributionEngine` | `HybridAttribution` | Implement `async attribute(context) -> AttributionResult`. Also built in: `RuleBasedAttribution`, `EvidenceAttribution` |
@@ -192,7 +192,11 @@ capability is an abstract base class: a provider must subclass it, or
 evidence, decision, and memory record through `async record(artifact)`;
 `flush()` and `close()` are optional hooks.
 
-An exposure `PolicyDecision` withholds an explanation section (`reasons`,
+An exposure `PolicyDecision` withholds the complete explanation by default
+when it restricts a field beyond built-in raw-content/private-memory
+restrictions (`withhold_related=True`). The LLM and custom engines are skipped.
+Set `withhold_related=False` only to deliberately retain individually
+authorized sections. An exposure `PolicyDecision` withholds a section (`reasons`,
 `contributing_factors`, or `supporting_evidence`) when `allowed` is false, when
 the section is in `denied_fields`, or when `allowed_fields` is non-empty and
 does not name it. Each withheld section is announced in `disclosure`.

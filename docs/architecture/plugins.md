@@ -26,7 +26,7 @@ a backend never requires changing the runtime.
 | Capability | Implement | Inherited | Built-in providers |
 | --- | --- | --- | --- |
 | `ProvenanceStore` | `write`, `get`, `query`, `parents`, `children`, `delete_run` | `lineage`, `close`; checked by `agxai.testing.ProvenanceStoreContract` | `InMemoryProvenanceStore` (default); a [PostgreSQL store](../examples/postgres-store.md) in the examples |
-| `ObservabilityProvider` | `emit` | `flush`, `close` (no-ops) | `NoOpObservability` (default), `LangSmithObservability`, `LangfuseObservability`, `OpenTelemetryObservability` |
+| `ObservabilityProvider` | `emit` | `flush`, `close` (no-ops) | `NoOpObservability` (default), `LangfuseObservability`, `OpenTelemetryObservability` |
 | `CapturePolicy` | `evaluate(event)` | | `DefaultCapturePolicy` (default) |
 | `PolicyProvider` | `evaluate(context, action)` | | `DefaultPolicyProvider` (default) |
 | `AttributionEngine` | `attribute(context)` | | `HybridAttribution` (default), `RuleBasedAttribution`, `EvidenceAttribution` |

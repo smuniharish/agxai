@@ -106,7 +106,7 @@ instance of your subclass:
 | Capability | Default | Alternatives |
 | --- | --- | --- |
 | `ProvenanceStore` | `InMemoryProvenanceStore` | Your subclass of `ProvenanceStore`, such as the [PostgreSQL store example](../examples/postgres-store.md) |
-| `ObservabilityProvider` | `NoOpObservability` | [LangSmith](../integrations/langsmith.md), [Langfuse](../integrations/langfuse.md), [OpenTelemetry](../integrations/opentelemetry.md) |
+| `ObservabilityProvider` | `NoOpObservability` | [OpenTelemetry](../integrations/opentelemetry.md), [Langfuse](../integrations/langfuse.md) |
 | `CapturePolicy` | `DefaultCapturePolicy` (allows every event) | Your own, to drop events |
 | `PolicyProvider` | `DefaultPolicyProvider` | Your own, to [scope disclosure](../guide/how-to/disclosure-policies.md) |
 | `AttributionEngine` | `HybridAttribution` | `EvidenceAttribution`, `RuleBasedAttribution`, your own |
@@ -126,7 +126,7 @@ graph:
 | --- | --- |
 | `FAIL_OPEN` | The error is kept in `runtime.errors` (the last 100) and the graph continues. |
 | `FAIL_CLOSED` | The error is raised as `XAIInstrumentationError`, including from inside a graph call. |
-| `STRICT` | Like `FAIL_CLOSED`, and records may not be dropped silently. Evidence and decisions need at least one plugin, and execution records need a store or observability provider. |
+| `STRICT` | Like `FAIL_CLOSED`; semantic artifacts need a plugin, and execution and provenance records need a store. Provider success does not imply durable persistence. |
 
 A call that cannot be recorded, such as one using LangGraph's experimental v3
 streaming protocol, counts as a failed operation too; see
@@ -139,7 +139,7 @@ fails, because a partial or unfiltered explanation is never returned. See
 
 ## Credentials
 
-Provider SDKs read their own environment variables: `LANGSMITH_API_KEY`,
+Provider SDKs read their own environment variables:
 `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY`/`LANGFUSE_BASE_URL`, the
 `OTEL_EXPORTER_OTLP_*` variables of an OTLP exporter you configure, or the
 database URL your application passes to its store. `agxai` itself reads no

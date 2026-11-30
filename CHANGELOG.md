@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Enforce disclosure before model calls and on returned explanations. Model
+  explanations now select approved sentences instead of generating free-form
+  text; custom engines are similarly constrained by the runtime.
+- Check common encodings and Unicode obfuscation of withheld values across
+  explanation fields, bound disclosure text sizes, and send models only the
+  approved summary and reasons rather than additional record details.
+- Default `PolicyDecision.withhold_related` to true: any exposure restriction
+  now withholds the entire explanation and skips LLM and custom engines.
+  Setting it false explicitly opts into partial disclosure.
+- Validate, copy, and sanitize semantic artifacts before plugin dispatch, and
+  add configurable best-effort email, phone, and pattern redaction.
+- Drain concurrent runtime, plugin, and observability operations during
+  shutdown. `STRICT` requires a provenance store for execution and provenance
+  records, but provider success does not imply durable persistence.
+- Borrow Langfuse clients by default, including the SDK's shared client;
+  pass `owns_client=True` to make the adapter shut down the client.
 - Add live PyPI download badges, with country totals grouped alphabetically, to
   the README and documentation home page.
 - Raise direct dependency minimums to current stable releases and refresh the
@@ -124,8 +140,7 @@ a disclosure policy. This release describes the complete public API.
 
 ### Observability
 
-- One `ObservabilityProvider` receives every event: `LangSmithObservability`
-  (`agxai[langsmith]`), `LangfuseObservability` (`agxai[langfuse]`),
+- One `ObservabilityProvider` receives every event: `LangfuseObservability` (`agxai[langfuse]`),
   `OpenTelemetryObservability` (`agxai[otel]`), or `NoOpObservability`.
   `ObservabilityAdapter` and its helpers build new ones.
 - `XAIPlugin` instances receive evidence, decisions, and semantic artifacts.

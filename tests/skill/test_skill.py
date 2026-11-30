@@ -21,7 +21,6 @@ SKILLS = sorted(path for path in SKILLS_ROOT.iterdir() if (path / "SKILL.md").is
 CORE = SKILLS_ROOT / "agxai"
 EXTEND = SKILLS_ROOT / "agxai-extend"
 LINK = re.compile(r"\]\(([^)#<>\s]+)(?:#[^)]*)?\)")
-# langsmith, a LangChain dependency, still calls this Python 3.14 deprecation.
 STRICT_WARNINGS = [
     "-W",
     "error",

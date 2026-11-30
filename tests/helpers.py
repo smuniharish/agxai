@@ -91,7 +91,7 @@ def explanation_context(
         execution=execution(ctx),
         decision=decision,
         evidence=evidence if with_evidence else [],
-        policies=policies or [],
+        policies=[policy.model_copy(update={"context": ctx}) for policy in policies or []],
         audience=audience,
     )
 

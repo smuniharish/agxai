@@ -31,8 +31,13 @@ the attribution and explanation providers determine the contributions and
 presentation. An attribution already in the context is reused, and an
 LLM-backed engine requires `XAIConfig.llm_explanation_enabled`.
 
-Withheld sections are emptied and announced in `disclosure`. Withheld content
-is not sent to an LLM.
+By default, when an applicable policy restricts an exposure field, the entire
+explanation is withheld and neither LLM nor custom engines are called. Setting
+`withhold_related=False` explicitly opts back into partial disclosure, where
+bounded Unicode and common-encoding checks cannot detect every paraphrase,
+encoding, or inference. See
+[whole-explanation withholding](policies.md#whole-explanation-withholding)
+and the [disclosure boundary](../../architecture/disclosure-policy.md).
 
 If the policy, the attribution, or the engine fails, `XAIInstrumentationError`
 is raised in **every** failure mode. A partial or unfiltered explanation is
@@ -103,9 +108,10 @@ so a score withheld from one section cannot reappear in another.
 | Engine | Behavior |
 | --- | --- |
 | `StructuredExplanationEngine` (default) | Deterministic. Builds every section from recorded fields and never calls a model. The same records always produce the same explanation. |
-| `LLMExplanationEngine` | Rephrases the summary and reasons in natural language with a LangChain chat model you inject. The model receives only facts the policy allows, and its reply must match a strict JSON schema. Requires `enabled=True` and `XAIConfig(llm_explanation_enabled=True)`. See [LLM-phrased explanations](../how-to/llm-explanations.md). |
+| `LLMExplanationEngine` | Selects from already approved structured sentences; free-form paraphrases are rejected. Requires `enabled=True` and `XAIConfig(llm_explanation_enabled=True)`. See [model-assisted explanations](../how-to/llm-explanations.md). |
 
-To render explanations differently, for example in another language or as
-HTML, subclass the `ExplanationEngine` abstract base class and implement one
-`async def explain(context)`; set `requires_llm = True` if it calls a model.
-Use the policy decisions in `context.policies` to decide what to show.
+Custom `ExplanationEngine` subclasses receive a minimized policy-filtered
+context through the runtime. Their summaries must equal the structured summary
+and their other fields may only select approved structured values; custom
+free-form text is rejected. Set `requires_llm = True` if an engine calls a
+model. Calling a custom engine directly bypasses runtime enforcement.

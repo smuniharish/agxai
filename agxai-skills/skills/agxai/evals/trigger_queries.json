@@ -13,7 +13,7 @@
     {"query": "have gpt phrase the agxai explanation instead of the structured template", "should_trigger": true, "split": "validation"},
     {"query": "write an agxai FrameworkInstrumentor for our CrewAI crew", "should_trigger": false, "split": "train"},
     {"query": "implement a ProvenanceStore on DynamoDB and make the contract tests pass", "should_trigger": false, "split": "train"},
-    {"query": "set up LangSmith tracing for my LangChain app, I just want latency and token dashboards", "should_trigger": false, "split": "train"},
+    {"query": "set up tracing for my app, I just want latency and token dashboards", "should_trigger": false, "split": "train"},
     {"query": "make my LangGraph agent print its chain-of-thought before each tool call", "should_trigger": false, "split": "train"},
     {"query": "compute SHAP values for my XGBoost credit model", "should_trigger": false, "split": "train"},
     {"query": "add a retry policy to a LangGraph node that calls a flaky API", "should_trigger": false, "split": "train"},

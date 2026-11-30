@@ -76,8 +76,11 @@ class OpenTelemetryObservability(ObservabilityAdapter):
         span.end(end_time=timestamp)
 
     async def _flush(self) -> None:
-        if self.tracer_provider is not None:
-            await asyncio.to_thread(self.tracer_provider.force_flush)
+        if (
+            self.tracer_provider is not None
+            and await asyncio.to_thread(self.tracer_provider.force_flush) is False
+        ):
+            raise TimeoutError("OpenTelemetry provider did not flush")
 
     async def _close(self) -> None:
         if self.owns_provider and self.tracer_provider is not None:
