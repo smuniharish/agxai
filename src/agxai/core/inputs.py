@@ -3,59 +3,159 @@
 Each request model is the caller-supplied part of one operation. The runtime
 owns every generated field of the persisted entity it builds from it — the
 ``id``, ``timestamp``, ``context``, and event sequence — so a caller cannot
-spoof them. Request models are frozen, reject unknown fields, and reject
-non-finite floats. Validation uses Pydantic's default (lax) mode, so enum
-values may be passed as their strings, numeric strings are coerced, and any
-sequence is accepted for a tuple field.
+spoof them. Request models reject unknown fields and non-finite floats.
+Validation uses Pydantic's default (lax) mode, so enum values may be passed as
+their strings, numeric strings are coerced, and any sequence is accepted for a
+tuple field.
 
-Immutability is shallow and deliberate. Fields cannot be reassigned, and
-collection fields are tuples copied from the caller's sequence, so a validated
-request cannot later fail its own validation. Nested canonical models
-(`DecisionFactor`, `RetrievedDocument`, `SourceReference`, `Decision`) are the
-instances the caller passed; they validate attribute assignment but are not
-frozen. ``metadata`` is a new top-level dict whose values are the caller's
-objects, and `StateDeltaInput` states are framework values held by reference.
+Request models are deeply immutable. Fields cannot be reassigned, and every
+value a request holds is immutable too:
 
-The runtime does not trust any of these to stay unchanged: when an operation
-is called, it builds the record from a re-validated, sanitized deep copy. A
-record never shares a mutable object with its request, and later changes to
-the request or to objects the caller still holds do not reach recorded data.
+- Collections are tuples copied from the caller's sequence.
+- Nested values are frozen request models (`DecisionFactorInput`,
+  `RetrievedDocumentInput`, `SourceReferenceInput`).
+- Free-form data (``metadata``, `StateDeltaInput` states, and a factor's
+  ``value``) is held as `FrozenJson`: JSON objects become read-only mappings
+  and arrays become tuples. ``metadata`` and states accept any value and are
+  first converted to sanitized JSON with `agxai.policy.sanitize_value`, so
+  credential-named keys never enter a request.
+
+A validated request therefore shares no mutable object with the caller and
+cannot change after construction. Serialization returns plain JSON: dicts and
+lists.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Annotated, Any, Self
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    JsonValue,
+    PlainSerializer,
+    model_validator,
+)
 
+from ..policy.defaults import sanitize_value
 from .models import (
     Audience,
-    Decision,
-    DecisionFactor,
     DecisionType,
     EntityId,
     EvidenceType,
     ExecutionStatus,
     HumanInteractionType,
     MemoryOperation,
-    RetrievedDocument,
-    SourceReference,
     ToolStatus,
 )
+
+type FrozenJson = (
+    str | int | float | bool | tuple[FrozenJson, ...] | Mapping[str, FrozenJson] | None
+)
+"""JSON data with read-only containers: objects are read-only mappings, arrays are tuples."""
+
+
+class _FrozenDict(Mapping[str, Any]):
+    """A read-only mapping that, unlike ``MappingProxyType``, can be hashed, copied, and pickled."""
+
+    __slots__ = ("_data",)
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self._data = data
+
+    def __getitem__(self, key: str) -> Any:
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __hash__(self) -> int:
+        return hash(frozenset(self._data.items()))
+
+    def __repr__(self) -> str:
+        return repr(self._data)
+
+    def __reduce__(self) -> tuple[type[_FrozenDict], tuple[dict[str, Any]]]:
+        return (_FrozenDict, (self._data,))
+
+
+def _freeze(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return _FrozenDict({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, tuple | list):
+        return tuple(_freeze(item) for item in value)
+    return value
+
+
+def _thaw(value: Any) -> JsonValue:
+    if isinstance(value, Mapping):
+        return {key: _thaw(item) for key, item in value.items()}
+    if isinstance(value, tuple | list):
+        return [_thaw(item) for item in value]
+    return value
+
+
+_FrozenValue = Annotated[FrozenJson, AfterValidator(_freeze), PlainSerializer(_thaw)]
+# Any mapping is accepted and converted to sanitized JSON, so values are `FrozenJson`.
+_FrozenMapping = Annotated[
+    Mapping[str, Any],
+    BeforeValidator(sanitize_value),
+    AfterValidator(_freeze),
+    PlainSerializer(_thaw),
+]
 
 type Name = Annotated[str, Field(min_length=1)]
 type Score = Annotated[float, Field(ge=0, le=1)]
 
 
 class InputModel(BaseModel):
-    """Base class for request models: immutable, closed, and finite."""
+    """Base class for request models and their nested values: immutable, closed, and finite."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
-    metadata: dict[str, Any] = Field(default_factory=dict)
-    """Additional fields; sanitized to JSON by the runtime before storage."""
+    metadata: _FrozenMapping = Field(default={}, validate_default=True)
+    """Additional fields, held as sanitized, read-only JSON."""
+
+
+class SourceReferenceInput(InputModel):
+    """Where evidence came from; recorded as a `SourceReference`."""
+
+    source_id: EntityId
+    source_type: str
+    uri: str | None = None
+
+
+class RetrievedDocumentInput(InputModel):
+    """One document a retriever returned; recorded as a `RetrievedDocument`."""
+
+    document_id: str
+    chunk_id: str | None = None
+    rank: Annotated[int, Field(ge=1)] | None = None
+    score: float | None = None
+    selected: bool = True
+    content_reference: str | None = None
+
+
+class DecisionFactorInput(InputModel):
+    """A named input to a decision; recorded as a `DecisionFactor`.
+
+    ``value`` must be JSON. A factor whose name is credential-like, such as
+    ``api_key``, is recorded without its value.
+    """
+
+    name: str
+    value: _FrozenValue = None
+    evidence_ids: tuple[UUID, ...] = ()
+    weight: float | None = None
 
 
 class EvidenceInput(InputModel):
@@ -68,7 +168,7 @@ class EvidenceInput(InputModel):
     evidence_type: EvidenceType | Name
     summary: str | None = None
     content_reference: str | None = None
-    source: SourceReference | None = None
+    source: SourceReferenceInput | None = None
     confidence: Score | None = None
     quality: Score | None = None
 
@@ -84,7 +184,7 @@ class DecisionInput(InputModel):
     candidate_actions: tuple[Name, ...] = ()
     evidence_ids: tuple[UUID, ...] = ()
     provenance_ids: tuple[UUID, ...] = ()
-    factors: tuple[DecisionFactor, ...] = ()
+    factors: tuple[DecisionFactorInput, ...] = ()
     policy_references: tuple[str, ...] = ()
     confidence: Score | None = None
     uncertainty: Score | None = None
@@ -112,7 +212,7 @@ class RetrievalInput(InputModel):
     """One retriever call and the documents it returned; see `XAIRuntime.record_retrieval`."""
 
     retriever_id: Name
-    documents: tuple[RetrievedDocument, ...] = ()
+    documents: tuple[RetrievedDocumentInput, ...] = ()
     query_reference: str | None = None
     reranker: str | None = None
 
@@ -176,21 +276,25 @@ class NodeExecutionInput(InputModel):
 class StateDeltaInput(InputModel):
     """A node's observed state before and after it ran; see `XAIRuntime.record_state_delta`.
 
-    The states are framework values and are never stored as given: the
-    runtime selects keys by ``XAIConfig.capture_state`` and sanitizes values.
+    The states may hold any framework values; each is converted to sanitized,
+    read-only JSON when the request is built, so the request is a snapshot of
+    the state at that moment. The runtime then selects keys by
+    ``XAIConfig.capture_state``.
     """
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
     node_id: Name
-    before: Mapping[str, Any] | None = None
-    after: Mapping[str, Any] | None = None
+    before: _FrozenMapping | None = None
+    after: _FrozenMapping | None = None
 
 
 class ExplanationRequest(BaseModel):
-    """A request to explain a recorded decision; see `XAIRuntime.explain_decision`."""
+    """A request to explain a recorded decision; see `XAIRuntime.explain_decision`.
+
+    The decision is named by its ID; the runtime explains the copy it recorded,
+    so the explanation cannot be based on a modified decision.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    decision: Decision
+    decision_id: UUID
     audience: Audience | Name = Audience.DEVELOPER

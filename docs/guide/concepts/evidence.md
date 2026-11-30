@@ -27,10 +27,10 @@ run. Elsewhere, pass `run=` explicitly.
 | `evidence_type` | What kind of information this is: `state`, `tool_result`, `retrieval_document`, `memory`, `rule`, `policy`, `model_output`, `custom`, or your own string. |
 | `summary` | A short, human-readable statement of what the evidence shows. It appears in explanations. |
 | `content_reference` | Where the full content lives (a URI or document ID), so the content itself is never copied. |
-| `source` | A `SourceReference` (`source_id`, `source_type`, optional `uri`) naming the system it came from. |
+| `source` | A `SourceReferenceInput` (`source_id`, `source_type`, optional `uri`) naming the system it came from; recorded as a `SourceReference`. |
 | `confidence` | How certain the information is, from 0 to 1, if the source provides it. |
 | `quality` | How reliable the source is, from 0 to 1. |
-| `metadata` | Any additional JSON-safe fields. Credential-named keys are redacted by `record_evidence`. |
+| `metadata` | Any additional fields, converted to read-only JSON when the request is built. Credential-named keys are redacted. |
 
 ## Recorded evidence
 

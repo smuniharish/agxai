@@ -6,7 +6,7 @@ what it withheld.
 
 ```python
 explanation = await runtime.explain_decision(
-    ExplanationRequest(decision=decision, audience=Audience.AUDITOR), run=run
+    ExplanationRequest(decision_id=decision.id, audience=Audience.AUDITOR), run=run
 )
 ```
 

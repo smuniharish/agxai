@@ -60,13 +60,13 @@ async def route(state: Review) -> Review:
             candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW", "DECLINE"],
             evidence_ids=[score.id, policy.id],
             factors=[
-                DecisionFactor(
+                DecisionFactorInput(
                     name="fraud_risk_score",
                     value=state["risk_score"],
                     weight=0.8,
                     evidence_ids=[score.id],
                 ),
-                DecisionFactor(
+                DecisionFactorInput(
                     name="review_threshold",
                     value=threshold,
                     weight=0.2,
@@ -114,7 +114,7 @@ with runtime.collect_runs() as runs:
 (decision,) = run.decisions
 for audience in (Audience.AUDITOR, Audience.END_USER):
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision=decision, audience=audience), run=run
+        ExplanationRequest(decision_id=decision.id, audience=audience), run=run
     )
 
 store = runtime.registry.require(ProvenanceStore)

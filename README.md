@@ -110,7 +110,7 @@ from langgraph.graph import START, StateGraph
 
 from agxai import (
     Audience,
-    DecisionFactor,
+    DecisionFactorInput,
     DecisionInput,
     DecisionType,
     EvidenceInput,
@@ -154,7 +154,7 @@ async def review(state: Payment) -> Payment:
             selected_action="HUMAN_REVIEW",
             decision_type=DecisionType.ROUTING,
             candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
-            factors=[DecisionFactor(name="fraud_score", value=0.91, evidence_ids=[score.id])],
+            factors=[DecisionFactorInput(name="fraud_score", value=0.91, evidence_ids=[score.id])],
             evidence_ids=[score.id],
         )
     )
@@ -170,7 +170,7 @@ async def main() -> None:
     (run,) = runs
     for audience in (Audience.AUDITOR, Audience.END_USER):
         explanation = await runtime.explain_decision(
-            ExplanationRequest(decision=run.decisions[0], audience=audience), run=run
+            ExplanationRequest(decision_id=run.decisions[0].id, audience=audience), run=run
         )
         print(f"[{audience}]", *explanation.reasons, *explanation.disclosure, sep="\n  ")
 

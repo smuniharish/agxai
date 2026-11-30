@@ -14,7 +14,7 @@ import asyncio
 
 from agxai import (
     Audience,
-    DecisionFactor,
+    DecisionFactorInput,
     DecisionInput,
     DecisionType,
     EvidenceInput,
@@ -83,10 +83,10 @@ async def main() -> None:
             candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW", "AUTO_DECLINE"],
             evidence_ids=[score.id, threshold.id],
             factors=[
-                DecisionFactor(
+                DecisionFactorInput(
                     name="fraud_risk_score", value=0.91, weight=0.8, evidence_ids=[score.id]
                 ),
-                DecisionFactor(
+                DecisionFactorInput(
                     name="review_threshold", value=0.8, weight=0.2, evidence_ids=[threshold.id]
                 ),
             ],
@@ -145,7 +145,7 @@ async def main() -> None:
 
     banner("Explanation (auditor)")
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision=decision, audience=Audience.AUDITOR), run=run
+        ExplanationRequest(decision_id=decision.id, audience=Audience.AUDITOR), run=run
     )
     print(explanation.model_dump_json(indent=2, exclude=CONTEXT_FIELDS))
 

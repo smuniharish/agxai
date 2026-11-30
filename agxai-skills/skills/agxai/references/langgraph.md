@@ -24,7 +24,7 @@ from langgraph.graph import END, START, StateGraph
 
 from agxai import (
     Audience,
-    DecisionFactor,
+    DecisionFactorInput,
     DecisionInput,
     DecisionType,
     EvidenceInput,
@@ -66,7 +66,7 @@ async def route(state: Review) -> Review:
             candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
             evidence_ids=evidence_ids,
             factors=[
-                DecisionFactor(
+                DecisionFactorInput(
                     name="fraud_risk_score",
                     value=state["risk_score"],
                     evidence_ids=evidence_ids,
@@ -92,7 +92,7 @@ async def main() -> None:
         result = await graph.ainvoke({"amount": 9200.0})
     (run,) = runs
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision=run.decisions[-1], audience=Audience.AUDITOR),
+        ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.AUDITOR),
         run=run,
     )
     print(result["route"], explanation.summary, explanation.reasons)
@@ -131,7 +131,7 @@ def score_risk(state: Review) -> Review:
 with runtime.collect_runs() as runs:
     result = graph.invoke({"amount": 9200.0})
 explanation = runtime.run_sync(
-    runtime.explain_decision(ExplanationRequest(decision=runs[0].decisions[-1]), run=runs[0])
+    runtime.explain_decision(ExplanationRequest(decision_id=runs[0].decisions[-1].id), run=runs[0])
 )
 ```
 

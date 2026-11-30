@@ -13,6 +13,7 @@ from langchain_core.runnables import RunnableLambda
 from agxai import (
     Decision,
     DecisionFactor,
+    DecisionFactorInput,
     Evidence,
     Explanation,
     ExplanationContext,
@@ -403,13 +404,13 @@ async def test_llm_engine_explains_a_recorded_decision_through_a_chat_model() ->
         DecisionInput(
             selected_action="HUMAN_REVIEW",
             decision_type="routing",
-            factors=[DecisionFactor(name="fraud_risk_score", value=0.91)],
+            factors=[DecisionFactorInput(name="fraud_risk_score", value=0.91)],
         ),
         run=run,
     )
 
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision=decision, audience="end_user"), run=run
+        ExplanationRequest(decision_id=decision.id, audience="end_user"), run=run
     )
 
     assert explanation.metadata == {"engine": "llm", "validated": True}

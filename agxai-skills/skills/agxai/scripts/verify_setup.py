@@ -137,7 +137,9 @@ async def check_core() -> None:
             DecisionInput(selected_action="REVIEW", evidence_ids=[evidence.id])
         )
     await runtime.finish_run(run)
-    explanation = await runtime.explain_decision(ExplanationRequest(decision=decision), run=run)
+    explanation = await runtime.explain_decision(
+        ExplanationRequest(decision_id=decision.id), run=run
+    )
     report(
         run.execution.status is ExecutionStatus.COMPLETED
         and bool(explanation.supporting_evidence)
@@ -175,7 +177,13 @@ def end_user_policy() -> PolicyProvider:
 def review_graph(runtime: XAIRuntime):
     from langgraph.graph import END, START, StateGraph
 
-    from agxai import DecisionFactor, DecisionInput, DecisionType, EvidenceInput, EvidenceType
+    from agxai import (
+        DecisionFactorInput,
+        DecisionInput,
+        DecisionType,
+        EvidenceInput,
+        EvidenceType,
+    )
 
     async def score(state: Review) -> Review:
         await runtime.record_evidence(
@@ -198,7 +206,9 @@ def review_graph(runtime: XAIRuntime):
                 candidate_actions=["APPROVE", "REVIEW"],
                 evidence_ids=evidence_ids,
                 factors=[
-                    DecisionFactor(name="score", value=state["score"], evidence_ids=evidence_ids)
+                    DecisionFactorInput(
+                        name="score", value=state["score"], evidence_ids=evidence_ids
+                    )
                 ],
             )
         )
@@ -232,7 +242,7 @@ async def check_recording() -> None:
     )
 
     auditor = await runtime.explain_decision(
-        ExplanationRequest(decision=run.decisions[0], audience=Audience.AUDITOR), run=run
+        ExplanationRequest(decision_id=run.decisions[0].id, audience=Audience.AUDITOR), run=run
     )
     report(
         bool(auditor.contributing_factors and auditor.supporting_evidence),
@@ -241,7 +251,7 @@ async def check_recording() -> None:
 
     runtime.register(PolicyProvider, end_user_policy())
     customer = await runtime.explain_decision(
-        ExplanationRequest(decision=run.decisions[0], audience=Audience.END_USER), run=run
+        ExplanationRequest(decision_id=run.decisions[0].id, audience=Audience.END_USER), run=run
     )
     report(
         not customer.contributing_factors

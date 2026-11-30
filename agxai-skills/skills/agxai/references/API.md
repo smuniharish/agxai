@@ -57,22 +57,25 @@ Instrumentation and runs:
 
 Every method is a coroutine that takes exactly one request model, plus an
 optional keyword-only `run=` (default: `current_run`), and returns the record it
-created. Request models are frozen Pydantic models that reject unknown fields and
-non-finite numbers; collection fields accept any sequence and store a tuple. The
-runtime generates the record's `id`, `timestamp`, and `context`, so callers
-cannot supply them, and builds the record from a sanitized deep copy, so
-changing a request or its nested objects afterwards never changes a record. All
-request models are importable from `agxai`.
+created, as a copy: changing it never changes the run. Request models are
+deeply immutable Pydantic models that reject unknown fields and non-finite
+numbers. Collection fields accept any sequence and store a tuple; nested values
+are frozen `DecisionFactorInput`, `RetrievedDocumentInput`, and
+`SourceReferenceInput` models; `metadata` and `StateDeltaInput` states accept
+any values and are stored as sanitized, read-only JSON (objects are read-only
+mappings, arrays are tuples). The runtime generates the record's `id`,
+`timestamp`, and `context`, so callers cannot supply them. All request models
+are importable from `agxai`.
 
 | Method | Request model fields | Records |
 | --- | --- | --- |
-| `record_evidence(EvidenceInput)` | `evidence_type`, `summary`, `content_reference`, `source`, `confidence`, `quality`, `metadata` | `Evidence` the application relied on. `confidence` and `quality` are 0 to 1. |
-| `record_decision(DecisionInput)` | `selected_action`, `decision_type`, `candidate_actions`, `evidence_ids`, `provenance_ids`, `factors`, `policy_references`, `confidence`, `uncertainty`, `metadata` | A `Decision`. `factors` is a sequence of `DecisionFactor(name, value, weight=None, evidence_ids=[])`. Non-empty `candidate_actions` must include `selected_action`. |
+| `record_evidence(EvidenceInput)` | `evidence_type`, `summary`, `content_reference`, `source`, `confidence`, `quality`, `metadata` | `Evidence` the application relied on. `source` is a `SourceReferenceInput(source_id, source_type, uri=None)`; `confidence` and `quality` are 0 to 1. |
+| `record_decision(DecisionInput)` | `selected_action`, `decision_type`, `candidate_actions`, `evidence_ids`, `provenance_ids`, `factors`, `policy_references`, `confidence`, `uncertainty`, `metadata` | A `Decision`. `factors` is a sequence of `DecisionFactorInput(name, value=None, weight=None, evidence_ids=())`. Non-empty `candidate_actions` must include `selected_action`. |
 | `record_provenance(ProvenanceInput)` | `source_id`, `target_id`, `relation`, `metadata` | A `ProvenanceLink`: the target was derived from, supported by, or produced by the source. |
 | `record_human_interaction(HumanInteractionInput)` | `interaction_type`, `actor_reference`, `request_reference`, `response_reference`, `metadata` | An approval, rejection, edit, interrupt, or resume. Works after the run finished. |
 | `record_memory(MemoryInput)` | `memory_id`, `operation`, `namespace`, `content_reference`, `private=True`, `metadata` | A long-term memory read or write, by reference. |
 | `record_tool(ToolExecutionInput)` | `tool_name`, `tool_id`, `status`, `tool_call_id`, `input_reference`, `output_reference`, `latency_ms`, `metadata` | A tool call made outside the graph. Graph tools are captured automatically. |
-| `record_retrieval(RetrievalInput)` | `retriever_id`, `documents`, `query_reference`, `reranker`, `metadata` | A retrieval made outside the graph. LangChain retrievers are captured automatically. |
+| `record_retrieval(RetrievalInput)` | `retriever_id`, `documents`, `query_reference`, `reranker`, `metadata` | A retrieval made outside the graph; `documents` are `RetrievedDocumentInput`s. LangChain retrievers are captured automatically. |
 | `record_node(NodeExecutionInput)` | `node_id`, `status`, `started_at`, `ended_at`, `attempt`, `parent_node_id`, `metadata` | A node execution, for manual runs. |
 | `record_state_delta(StateDeltaInput)` | `node_id`, `before`, `after`, `metadata` | A state change, filtered by the capture mode, for manual runs. |
 | `record_checkpoint(CheckpointInput)` | `checkpoint_id`, `parent_checkpoint_id`, `restored`, `metadata` | A checkpoint link, for manual runs or with `capture_checkpoints=False`. |
@@ -82,7 +85,7 @@ Explaining:
 
 | Method | Purpose |
 | --- | --- |
-| `explain_decision(ExplanationRequest(decision=..., audience=Audience.DEVELOPER), *, run=None) -> Explanation` | Gather the decision's evidence, attribute, apply the exposure policy, and render. Raises `ValueError` if the decision is not from `run`. |
+| `explain_decision(ExplanationRequest(decision_id=decision.id, audience=Audience.DEVELOPER), *, run=None) -> Explanation` | Explain the decision as recorded in `run`: gather its evidence, attribute, apply the exposure policy, and render. Raises `ValueError` if no decision with that ID was recorded in `run`. |
 | `explain(context: ExplanationContext) -> Explanation` | The same for a context you build, for example from stored records. |
 | `attribute(context) -> AttributionResult` | Attribution only. |
 
@@ -140,12 +143,13 @@ through; `with_config(...)` returns an instrumented wrapper.
 
 ## Runs
 
-`Run` is the handle of one execution:
+`Run` is the handle of one execution. Only the runtime changes it; each
+property returns a copy taken when read:
 
 | Member | Contents |
 | --- | --- |
 | `run_id` | The run's UUID |
-| `execution` | The live `Execution` |
+| `execution` | The run's `Execution` |
 | `evidence`, `decisions` | Evidence and decisions recorded in the run |
 | `artifacts` | Every semantic record delivered to plugins |
 

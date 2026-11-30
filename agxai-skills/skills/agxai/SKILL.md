@@ -77,7 +77,9 @@ Copy this checklist and keep it current:
            decision_type=DecisionType.ROUTING,
            candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
            evidence_ids=[evidence.id],
-           factors=[DecisionFactor(name="fraud_risk_score", value=0.91, evidence_ids=[evidence.id])],
+           factors=[
+               DecisionFactorInput(name="fraud_risk_score", value=0.91, evidence_ids=[evidence.id])
+           ],
        )
    )
    ```
@@ -89,7 +91,7 @@ Copy this checklist and keep it current:
        result = await graph.ainvoke({"amount": 9200.0})
    (run,) = runs
    explanation = await runtime.explain_decision(
-       ExplanationRequest(decision=run.decisions[-1], audience=Audience.AUDITOR), run=run
+       ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.AUDITOR), run=run
    )
    ```
 
