@@ -15,8 +15,8 @@ answers one question:
 [Policies](policies.md) control captured data and explanations: credential-named
 keys in captured state and metadata are redacted, a capture policy can drop
 events, and an exposure policy decides which explanation sections an audience
-sees. Redaction has [limits](policies.md#redaction), including for prebuilt
-records passed to `record_artifact`.
+sees. Redaction also applies to prebuilt records, but has
+[limits](policies.md#redaction).
 
 ![How the canonical records reference each other](../../assets/diagrams/artifact-lineage.png)
 
@@ -27,9 +27,10 @@ took, how the state changed, which tools and retrievers were called, and where
 a human paused or resumed the run. Your code records **the basis of a
 decision**: the evidence it used and the action it chose.
 
-`agxai` never records or infers a model's private reasoning
-("chain of thought"). An explanation is built only from recorded facts, so
-every statement in it can be traced back to a record.
+`agxai` does not request or infer a model's private reasoning ("chain of
+thought"). Applications must avoid placing private reasoning in captured
+state or other supplied values: arbitrary text cannot be reliably classified
+by the built-in redactor. Explanations are built from recorded facts.
 
 ## Shared properties
 

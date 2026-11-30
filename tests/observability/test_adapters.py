@@ -9,27 +9,17 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from agxai import ObservabilityProvider, XAIRuntime
-from agxai.core import (
-    ExceptionEvent,
-    ExecutionCompletedEvent,
-    ExecutionFailedEvent,
-    ExecutionStartedEvent,
-    HumanInteraction,
-    HumanInteractionType,
-    InterruptEvent,
-)
+from agxai.core import ExecutionStartedEvent
 from agxai.observability import (
     LangfuseObservability,
-    LangSmithObservability,
+    ObservabilityAdapterError,
     OpenTelemetryObservability,
     langfuse_trace_context,
 )
 from agxai.observability import langfuse as langfuse_module
-from agxai.observability import langsmith as langsmith_module
 from tests.helpers import context
 
-# SDK clients are autospecced, so every call the adapters (and LangSmith's RunTree)
-# make is checked against the installed SDK's real signatures.
+# SDK clients are autospecced against the installed SDK's real signatures.
 
 
 def calls(method: Any) -> list[dict[str, Any]]:
@@ -86,8 +76,12 @@ async def test_langfuse_adapter_sends_events_and_manages_only_owned_clients(
             return owned_client
 
     monkeypatch.setattr(langfuse_module, "optional_import", lambda *_: FakeModule)
-    owned = LangfuseObservability()
-    await owned.flush()
+    shared = LangfuseObservability()
+    await shared.flush()
+    await shared.close()
+    assert (owned_client.flush.call_count, owned_client.shutdown.call_count) == (1, 0)
+
+    owned = LangfuseObservability(owned_client, owns_client=True)
     await owned.close()
     assert (owned_client.flush.call_count, owned_client.shutdown.call_count) == (1, 1)
 
@@ -113,127 +107,6 @@ async def test_langfuse_adapter_with_the_real_sdk_exports_one_trace_per_run() ->
     assert [span.name for span in spans] == ["execution.started", "execution.completed"]
     assert {format(span.context.trace_id, "032x") for span in spans} == {run.run_id.hex}
     client.shutdown()
-
-
-# --- LangSmith --------------------------------------------------------------------------
-
-
-@pytest.fixture
-def langsmith_sdk() -> Any:
-    return pytest.importorskip("langsmith")
-
-
-@pytest.fixture
-def langsmith_client(langsmith_sdk) -> Any:
-    return create_autospec(langsmith_sdk.Client, instance=True)
-
-
-def interrupt(ctx, kind: HumanInteractionType, sequence: int) -> InterruptEvent:
-    return InterruptEvent(
-        context=ctx,
-        sequence=sequence,
-        interaction=HumanInteraction(context=ctx, interaction_type=kind),
-    )
-
-
-async def test_langsmith_groups_a_run_into_one_trace_and_ends_it(langsmith_client) -> None:
-    adapter = LangSmithObservability(langsmith_client, project_name="xai")
-    ctx = context(trace_id="external-trace")
-    started = ExecutionStartedEvent(context=ctx, sequence=0)
-    completed = ExecutionCompletedEvent(context=ctx, sequence=1)
-
-    await adapter.emit(started)
-    await adapter.emit(completed)
-    await adapter.emit(ExecutionCompletedEvent(context=ctx, sequence=2))
-
-    root, first, second, third = calls(langsmith_client.create_run)
-    assert root["id"] == ctx.run_id
-    assert root["trace_id"] == ctx.run_id
-    assert root["session_name"] == "xai"
-    assert root["name"] == "agxai: graph"
-    assert "xai.event_id" not in root["extra"]["metadata"]
-    assert [first["name"], second["name"]] == ["execution.started", "execution.completed"]
-    assert first["id"] == started.id
-    assert first["parent_run_id"] == ctx.run_id
-    assert first["trace_id"] == ctx.run_id
-    assert first["dotted_order"].startswith(root["dotted_order"] + ".")
-    assert first["start_time"] == first["end_time"] == started.timestamp
-    assert first["extra"]["metadata"]["xai.trace_id"] == "external-trace"
-    assert third["name"] == "execution.completed"
-    (update,) = calls(langsmith_client.update_run)
-    assert update["run_id"] == ctx.run_id
-    assert update["outputs"] == {"status": "completed"}
-
-
-@pytest.mark.parametrize(
-    ("make_event", "outputs", "error"),
-    [
-        (
-            lambda ctx: ExecutionFailedEvent(
-                context=ctx,
-                sequence=0,
-                error=ExceptionEvent(context=ctx, exception_type="ValueError", message="bad"),
-            ),
-            {"status": "failed"},
-            "ValueError: bad",
-        ),
-        (
-            lambda ctx: interrupt(ctx, HumanInteractionType.INTERRUPT, 0),
-            {"status": "interrupted"},
-            None,
-        ),
-    ],
-)
-async def test_langsmith_ends_failed_and_interrupted_runs(
-    make_event, outputs, error, langsmith_client
-) -> None:
-    adapter = LangSmithObservability(langsmith_client)
-
-    await adapter.emit(make_event(context()))
-
-    (update,) = calls(langsmith_client.update_run)
-    assert update["outputs"] == outputs
-    assert update["error"] == error
-
-
-async def test_langsmith_resume_events_do_not_end_the_trace(langsmith_client) -> None:
-    adapter = LangSmithObservability(langsmith_client)
-
-    await adapter.emit(interrupt(context(), HumanInteractionType.RESUME, 0))
-
-    langsmith_client.update_run.assert_not_called()
-    assert langsmith_client.create_run.call_count == 2
-
-
-async def test_langsmith_bounds_open_traces_and_manages_only_owned_clients(
-    monkeypatch, langsmith_sdk, langsmith_client
-) -> None:
-    adapter = LangSmithObservability(langsmith_client, max_open_traces=1)
-    for _ in range(3):
-        await adapter.emit(ExecutionStartedEvent(context=context(), sequence=0))
-    await adapter.flush()
-    await adapter.close()
-
-    assert len(adapter._roots) == 1
-    assert langsmith_client.flush.call_count == 1
-    langsmith_client.close.assert_not_called()
-    with pytest.raises(ValueError, match="max_open_traces"):
-        LangSmithObservability(langsmith_client, max_open_traces=0)
-
-    owned_client = create_autospec(langsmith_sdk.Client, instance=True)
-
-    class FakeModule:
-        RunTree = langsmith_sdk.RunTree
-
-        @staticmethod
-        def Client() -> Any:  # noqa: N802 - mirrors langsmith.Client
-            return owned_client
-
-    monkeypatch.setattr(langsmith_module, "optional_import", lambda *_: FakeModule)
-    owned = LangSmithObservability()
-    await owned.flush()
-    await owned.close()
-    assert (owned_client.flush.call_count, owned_client.close.call_count) == (1, 1)
 
 
 # --- OpenTelemetry ------------------------------------------------------------------------
@@ -282,6 +155,17 @@ async def test_otel_flushes_any_provider_and_shuts_down_only_owned_ones(otel) ->
     await owned.close()
 
     assert calls == ["flush", "shutdown"]
+
+
+async def test_otel_reports_a_failed_force_flush(otel) -> None:
+    provider, _ = otel
+    provider.force_flush = lambda *a, **k: False
+    adapter = OpenTelemetryObservability(tracer_provider=provider)
+
+    with pytest.raises(ObservabilityAdapterError, match="failed to flush") as raised:
+        await adapter.flush()
+
+    assert isinstance(raised.value.__cause__, TimeoutError)
 
 
 async def test_otel_defaults_and_validation(otel) -> None:

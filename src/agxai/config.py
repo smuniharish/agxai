@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+import re
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .core.models import CaptureMode, FailureMode
 
@@ -65,8 +67,8 @@ class XAIConfig(BaseModel):
             "graph call. `STRICT` behaves like `FAIL_CLOSED` and also refuses to "
             "drop records silently: semantic artifacts (evidence, decisions, "
             "memory references) require at least one registered plugin, and "
-            "execution records require a `ProvenanceStore` or an "
-            "`ObservabilityProvider`."
+            "execution and provenance records require a `ProvenanceStore`. "
+            "A successful provider call does not imply durable persistence."
         ),
     )
     llm_explanation_enabled: bool = Field(
@@ -101,3 +103,25 @@ class XAIConfig(BaseModel):
             "graph run indefinitely."
         ),
     )
+    redact_emails: bool = Field(
+        default=False,
+        description="Apply a best-effort email-address pattern to captured string values.",
+    )
+    redact_phone_numbers: bool = Field(
+        default=False,
+        description="Apply a best-effort phone-number pattern to captured string values.",
+    )
+    redaction_patterns: tuple[str, ...] = Field(
+        default=(),
+        description="Additional trusted regular expressions whose matches are redacted.",
+    )
+
+    @field_validator("redaction_patterns")
+    @classmethod
+    def _validate_redaction_patterns(cls, patterns: tuple[str, ...]) -> tuple[str, ...]:
+        for pattern in patterns:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError("invalid redaction pattern") from exc
+        return patterns

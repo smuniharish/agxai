@@ -36,31 +36,48 @@ applies to public documentation.
 2. **Exposure policy.** The `PolicyProvider` decides, for the audience, which
    sections may be shown.
 3. **Rendering.** The engine fills only the allowed sections. Withheld sections
-   stay empty and are announced in `disclosure`. A withheld section never
-   reaches a model, and withheld factor values do not reappear in `reasons`.
+   stay empty and are announced with fixed notices when `disclosure` is
+   permitted. Policy-supplied reasons are filtered separately. A withheld
+   section never reaches a model, and withheld factor values do not reappear
+   in `reasons`.
 4. **Fail closed.** If any step fails, `XAIInstrumentationError` is raised
    instead of returning an explanation.
 
 ## What the controls guarantee
 
-- Credential-named keys in the supported captured values listed above are
-  redacted before those values are recorded. A record you build yourself and
-  pass to `record_artifact` is delivered as you built it.
+- Captured and prebuilt semantic artifacts are validated and sanitized before
+  dispatch; obvious credential patterns are redacted on a copy.
 - A dropped event leaves no trace in the store, the observability backend, or
   the run's `Execution`.
 - An explanation is never returned without its exposure policy having been
   evaluated.
-- A withheld section's content is never sent to an LLM.
-- Raw content and private memory are never read by the built-in engines;
-  explanations cite evidence by ID and summary.
+- The built-in LLM engine filters explicit denied fields before its model call
+  and only accepts already approved structured sentences afterwards. Its prompt
+  contains only the approved summary and reasons, schema, and fixed instructions;
+  it does not send extra evidence, metadata, or policy details.
+- Cross-field filtering checks Unicode normalization, invisible format characters,
+  common URL/HTML/character escapes, Base64 (including URL-safe), and hexadecimal
+  text through at most three decoding layers. For withheld values with at least
+  eight alphanumeric characters, it also checks separator-stripped forms.
+  Text over 65,536 characters, including normalized text, fails closed.
+- Built-in engines do not deliberately include raw content or private memory
+  in explanations or model prompts. They may inspect private memory
+  identifiers and references when filtering known restricted values.
 
 ## What they do not do
 
 - **Authenticate audiences.** The policy trusts the `audience` it is given.
   Your application must decide who the caller is.
-- **Recognize personal data by value.** Redaction works on key names. An email
-  address in a field named `contact` is recorded unless capture mode or a
-  capture policy excludes it.
+- **Recognize all secrets or personal data.** Pattern matching is best-effort;
+  email and phone patterns are opt-in. Encoded values and unknown formats can
+  remain, so configure capture and disclosure for your data.
+- **Classify all sensitive inputs.** When a policy denies a field, the default
+  `withhold_related=True` suppresses the complete explanation and prevents
+  sending it to an LLM or custom engine. If a policy does not classify a value
+  as restricted, AGXAI cannot infer that it should be hidden. Explicitly
+  setting `withhold_related=False` opts back into partial disclosure, where
+  paraphrases, arbitrary encodings, and semantic inference can remain. See
+  [whole-explanation withholding](../guide/concepts/policies.md#whole-explanation-withholding).
 - **Secure the backends.** Access control, encryption at rest, and retention in
   your database and tracing tools remain your responsibility.
 - **Enforce retention.** How long records are kept is your decision. Erase one

@@ -1,6 +1,9 @@
+import asyncio
+
 import pytest
 
-from agxai import Evidence, PluginManager
+from agxai import Decision, DecisionFactor, Evidence, PluginManager, XAIPlugin
+from agxai.policy import REDACTED
 from tests.helpers import RecordingPlugin, context
 
 
@@ -55,3 +58,275 @@ async def test_multiple_failures_are_grouped() -> None:
         await manager.flush()
 
     assert [str(error) for error in raised.value.exceptions] == ["a failed", "b failed"]
+
+
+async def test_plugin_mutation_and_failure_cannot_contaminate_other_plugins() -> None:
+    class MutatingPlugin(XAIPlugin):
+        async def record(self, artifact) -> None:
+            artifact.metadata["password"] = "PLUGIN_SECRET_123"
+            raise ValueError("plugin failed")
+
+    healthy = RecordingPlugin("healthy")
+    manager = PluginManager([MutatingPlugin(), healthy])
+    artifact = Evidence(evidence_type="rule", context=context(), metadata={"safe": "value"})
+
+    with pytest.raises(ValueError, match="plugin failed"):
+        await manager.record(artifact)
+
+    assert healthy.artifacts[0].metadata == {"safe": "value"}
+    assert artifact.metadata == {"safe": "value"}
+
+
+async def test_direct_plugin_dispatch_validates_and_sanitizes_artifacts() -> None:
+    plugin = RecordingPlugin()
+    manager = PluginManager([plugin])
+    artifact = Decision(
+        context=context(),
+        decision_type="routing",
+        selected_action="ok",
+        factors=[DecisionFactor(name="api_key", value="FACTOR_SECRET")],
+        metadata={"headers": {"authorization": "Bearer HEADER_SECRET"}},
+    )
+
+    await manager.record(artifact)
+
+    captured = plugin.artifacts[0]
+    assert "FACTOR_SECRET" not in captured.model_dump_json()
+    assert "HEADER_SECRET" not in captured.model_dump_json()
+    assert captured.metadata["headers"] == {"authorization": REDACTED}
+    assert artifact.factors[0].value == "FACTOR_SECRET"
+
+
+async def test_malformed_prebuilt_artifacts_are_rejected_without_exposing_values() -> None:
+    plugin = RecordingPlugin()
+    manager = PluginManager([plugin])
+    malformed = Evidence.model_construct(
+        evidence_type="rule",
+        context={"password": "INVALID_ARTIFACT_SECRET"},  # pyrefly: ignore[bad-argument-type]
+    )
+
+    with pytest.raises(ValueError, match="failed validation or sanitization") as error:
+        await manager.record(malformed)
+
+    assert "INVALID_ARTIFACT_SECRET" not in str(error.value)
+    assert plugin.artifacts == []
+
+
+async def test_custom_preparation_cannot_bypass_plugin_sanitization() -> None:
+    plugin = RecordingPlugin()
+    manager = PluginManager([plugin], _prepare=lambda artifact: artifact)
+    artifact = Evidence(
+        evidence_type="rule", context=context(), metadata={"password": "PREPARATION_SECRET"}
+    )
+
+    await manager.record(artifact)
+
+    assert "PREPARATION_SECRET" not in plugin.artifacts[0].model_dump_json()
+
+
+async def test_plugin_registration_is_rejected_after_close() -> None:
+    manager = PluginManager([RecordingPlugin()])
+    await manager.close()
+
+    with pytest.raises(RuntimeError, match="closed"):
+        manager.add(RecordingPlugin())
+    with pytest.raises(RuntimeError, match="closed"):
+        await manager.record(Evidence(evidence_type="rule", context=context()))
+
+
+async def test_plugin_close_drains_dispatch_and_is_idempotent() -> None:
+    class Blocking(RecordingPlugin):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def record(self, artifact) -> None:
+            self.started.set()
+            await self.release.wait()
+            await super().record(artifact)
+
+    plugin = Blocking()
+    manager = PluginManager([plugin])
+    dispatch = asyncio.create_task(
+        manager.record(Evidence(evidence_type="rule", context=context()))
+    )
+    await plugin.started.wait()
+    closers = [asyncio.create_task(manager.close()) for _ in range(2)]
+    await asyncio.sleep(0)
+    try:
+        with pytest.raises(RuntimeError, match="closed"):
+            manager.add(RecordingPlugin())
+        assert not plugin.log
+    finally:
+        plugin.release.set()
+    await asyncio.gather(dispatch, *closers)
+
+    assert plugin.log == ["plugin.record", "plugin.close"]
+
+
+async def test_spawned_task_can_close_manager_after_dispatch_has_finished() -> None:
+    class SpawningPlugin(RecordingPlugin):
+        def __init__(self) -> None:
+            super().__init__()
+            self.go = asyncio.Event()
+            self.closing: asyncio.Task[None] | None = None
+
+        async def record(self, artifact) -> None:
+            async def later() -> None:
+                await self.go.wait()
+                await manager.close()
+
+            self.closing = asyncio.create_task(later())
+            await super().record(artifact)
+
+    plugin = SpawningPlugin()
+    manager = PluginManager([plugin])
+    await manager.record(Evidence(evidence_type="rule", context=context()))
+    assert plugin.closing is not None
+    plugin.go.set()
+
+    await plugin.closing
+
+    assert plugin.log == ["plugin.record", "plugin.close"]
+
+
+async def test_plugin_cannot_close_its_manager_during_dispatch() -> None:
+    class ReentrantPlugin(RecordingPlugin):
+        async def record(self, artifact) -> None:
+            await manager.close()
+
+    manager = PluginManager([ReentrantPlugin()])
+    with pytest.raises(RuntimeError, match="active operation"):
+        await asyncio.wait_for(
+            manager.record(Evidence(evidence_type="rule", context=context())), timeout=1
+        )
+    await manager.close()
+
+
+async def test_plugin_close_continues_after_a_plugin_cancels() -> None:
+    class Cancelling(RecordingPlugin):
+        async def close(self) -> None:
+            raise asyncio.CancelledError
+
+    healthy = RecordingPlugin()
+    manager = PluginManager([healthy, Cancelling()])
+
+    with pytest.raises(asyncio.CancelledError):
+        await manager.close()
+
+    assert healthy.log == ["plugin.close"]
+
+
+async def test_cancelled_close_waits_for_other_plugins_and_reports_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class BlockingFailure(RecordingPlugin):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def close(self) -> None:
+            self.started.set()
+            await self.release.wait()
+            raise ValueError("close failed")
+
+    healthy, broken = RecordingPlugin(), BlockingFailure()
+    manager = PluginManager([healthy, broken])
+    owner = asyncio.create_task(manager.close())
+    await broken.started.wait()
+    waiter = asyncio.create_task(manager.close())
+    await asyncio.sleep(0)
+    owner.cancel()
+    await asyncio.sleep(0)
+    broken.release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    with pytest.raises(ValueError, match="close failed"):
+        await waiter
+    assert healthy.log == ["plugin.close"]
+    assert "Plugin cleanup failed during cancellation" in caplog.text
+
+
+async def test_unsupported_artifacts_are_rejected_before_any_plugin_runs() -> None:
+    plugin = RecordingPlugin()
+    manager = PluginManager([plugin])
+
+    with pytest.raises(TypeError, match="supported semantic model"):
+        await manager.record(object())  # pyrefly: ignore[bad-argument-type]
+
+    assert plugin.log == []
+
+
+async def test_close_after_a_completed_close_does_not_close_plugins_again() -> None:
+    plugin = RecordingPlugin()
+    manager = PluginManager([plugin])
+
+    await manager.close()
+    await manager.close()
+
+    assert plugin.log == ["plugin.close"]
+
+
+async def test_cancellation_raised_by_a_plugin_stops_dispatch() -> None:
+    class Cancelling(RecordingPlugin):
+        async def record(self, artifact) -> None:
+            raise asyncio.CancelledError
+
+    later = RecordingPlugin("later")
+    manager = PluginManager([Cancelling(), later])
+
+    with pytest.raises(asyncio.CancelledError):
+        await manager.record(Evidence(evidence_type="rule", context=context()))
+
+    assert later.log == []
+
+
+async def test_close_reports_failures_that_accompany_a_plugin_cancellation(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Cancelling(RecordingPlugin):
+        async def close(self) -> None:
+            self.log.append(f"{self.name}.close")
+            raise asyncio.CancelledError
+
+    log: list[str] = []
+    manager = PluginManager(
+        [RecordingPlugin("broken", fail=True, log=log), Cancelling("cancelling", log=log)]
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await manager.close()
+
+    assert log == ["cancelling.close", "broken.close"]
+    assert "Plugin cleanup also failed during cancellation" in caplog.text
+
+
+async def test_repeated_cancellation_of_close_still_waits_for_plugin_cleanup() -> None:
+    class Blocking(RecordingPlugin):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def close(self) -> None:
+            self.started.set()
+            await self.release.wait()
+            await super().close()
+
+    plugin = Blocking()
+    manager = PluginManager([plugin])
+    closer = asyncio.create_task(manager.close())
+    await plugin.started.wait()
+    for _ in range(2):
+        closer.cancel()
+        await asyncio.sleep(0)
+    assert not closer.done()
+
+    plugin.release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await closer
+    assert plugin.log == ["plugin.close"]

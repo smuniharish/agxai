@@ -356,11 +356,15 @@ class AttributionResult(IdentifiedModel):
 class PolicyDecision(IdentifiedModel):
     """The outcome of a policy evaluation for one action and audience.
 
-    For ``PolicyAction.EXPOSE``, the explanation engines withhold a section
-    (``reasons``, ``contributing_factors``, or ``supporting_evidence``) when
-    ``allowed`` is false, when the section is in ``denied_fields``, or when
-    ``allowed_fields`` is non-empty and does not name it. ``reason`` is shown
-    to the audience as a disclosure note.
+    For ``PolicyAction.EXPOSE``, each field is withheld when ``allowed`` is
+    false, when the field is in ``denied_fields``, or when a nonempty
+    ``allowed_fields`` does not name it. Denial wins across policies. A safe
+    ``reason`` is included only when disclosure notes are allowed.
+
+    When ``withhold_related`` is true, any restriction beyond the built-in
+    raw-content and private-memory defaults replaces the explanation with a
+    generic policy response. Set it to false only when partial disclosure is
+    an intentional, reviewed choice.
     """
 
     context: ExecutionContext
@@ -371,6 +375,7 @@ class PolicyDecision(IdentifiedModel):
     reason: str | None = None
     allowed_fields: set[str] = Field(default_factory=set)
     denied_fields: set[str] = Field(default_factory=set)
+    withhold_related: bool = True
     metadata: Metadata = Field(default_factory=dict)
 
     @field_serializer("allowed_fields", "denied_fields")

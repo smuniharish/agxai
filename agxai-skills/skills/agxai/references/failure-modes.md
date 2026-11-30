@@ -14,7 +14,7 @@ runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
 | --- | --- |
 | `FAIL_OPEN` (default) | The error goes to `runtime.errors` and the graph continues. |
 | `FAIL_CLOSED` | `XAIInstrumentationError` is raised, also from inside the graph call. |
-| `STRICT` | Like `FAIL_CLOSED`, and records may not be dropped: evidence and decisions need a plugin, and executions need a store or observability provider. |
+| `STRICT` | Like `FAIL_CLOSED`; semantic artifacts need a plugin and execution/provenance records need a store. Provider success does not guarantee durable persistence. |
 
 Explanations fail closed in every mode. A slow backend is bounded by
 `operation_timeout_seconds`.

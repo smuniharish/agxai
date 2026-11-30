@@ -1,7 +1,7 @@
 # Observability
 
 Adapters that forward canonical events to tracing backends. Each adapter
-belongs to an extra: `langsmith`, `langfuse`, or `otel`. See
+belongs to an extra: `otel` or `langfuse`. See
 [Integrations](../integrations/index.md) for setup and
 [Observability architecture](../architecture/observability.md) for the
 guarantees they share.
@@ -13,8 +13,6 @@ runtime.register(ObservabilityProvider, OpenTelemetryObservability(tracer_provid
 ```
 
 ## Adapters
-
-::: agxai.observability.langsmith.LangSmithObservability
 
 ::: agxai.observability.langfuse.LangfuseObservability
 

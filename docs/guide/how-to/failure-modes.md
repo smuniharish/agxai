@@ -43,8 +43,14 @@ runtime.errors holds 1 error(s); first: ConnectionError('storage backend unavail
   is chained as `__cause__`.
 - **`strict`**: the same as `fail_closed`. Strict mode also rejects records that
   would be dropped silently: evidence and decisions require at least one
-  [plugin](../../architecture/plugins.md), and execution records require a store
-  or an observability provider.
+  [plugin](../../architecture/plugins.md), and execution and provenance records
+  require a store.
+
+These are component-availability checks, not durability guarantees. A return
+from `write`, `record`, or `emit` means the component call completed; it does
+not prove export, transaction commit, replication, or durable acknowledgment.
+The default in-memory store is ephemeral. Choose and independently verify a
+durable store and plugin if your application requires durable audit records.
 
 ## What counts as an instrumentation failure
 
@@ -77,7 +83,10 @@ boundary, because configuration is per runtime.
 ## Monitoring fail-open
 
 In `fail_open` mode every swallowed failure is also logged as a `WARNING`,
-with its traceback, on the `agxai.runtime.runtime` logger. `agxai` installs
+with a sanitized message and no traceback, on the `agxai.runtime.runtime` logger.
+`runtime.errors` and chained exceptions retain original errors and may contain
+sensitive data; restrict their access and sanitize them before logging.
+`agxai` installs
 only a `NullHandler`, so the records reach your handlers through standard
 `logging` configuration:
 

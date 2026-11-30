@@ -1,5 +1,16 @@
 # Observability
 
+The bundled adapter base validates and credential-minimizes a copy of every
+event, including events emitted directly rather than through a runtime. A
+runtime additionally applies its configured email, phone, and custom-pattern
+redaction before delivery. These deterministic rules are not comprehensive
+PII detection; custom `ObservabilityProvider` implementations are trusted to
+preserve the same boundary.
+
+Concurrent duplicate emissions wait for the in-flight delivery result rather
+than reporting success before it completes. If delivery fails, the claim is
+released and callers may retry.
+
 An `ObservabilityProvider` receives every canonical event that the capture
 policy allows and forwards it to a tracing backend. One provider is active per
 runtime. The default, `NoOpObservability`, discards events.
@@ -40,7 +51,6 @@ public helpers for custom adapters.
 
 | Backend | One run becomes | One event becomes |
 | --- | --- | --- |
-| [LangSmith](../integrations/langsmith.md) | A trace whose ID is the run ID, with a root run that ends with the run's status | A child run named after the event type, with the event JSON as inputs |
 | [Langfuse](../integrations/langfuse.md) | A trace: your 32-character hex `trace_id`, or the run ID | An event observation with the event JSON as input |
 | [OpenTelemetry](../integrations/opentelemetry.md) | Spans under whatever span is current when events are recorded | A zero-duration span with correlation attributes and the event JSON in `xai.payload` |
 

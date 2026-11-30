@@ -9,7 +9,7 @@ description: >-
   debug or test such an adapter: failing ProvenanceStoreContract tests, runs
   that are not recorded, or nested calls that start extra runs. Do not use it
   to instrument a LangGraph or LangChain application, configure disclosure
-  policies, or export to LangSmith, Langfuse, or OpenTelemetry; the agxai
+  policies, or export to Langfuse or OpenTelemetry; the agxai
   skill covers those.
 license: Apache-2.0
 compatibility: >-

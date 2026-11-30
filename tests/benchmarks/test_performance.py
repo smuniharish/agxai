@@ -63,8 +63,18 @@ def _overhead_script():
 
 async def test_overhead_script_reports_bounded_latency_for_every_provider(capsys) -> None:
     script = _overhead_script()
+    from coverage import Coverage
 
-    results = {result.name: result for result in await script.main(runs=30, events=300, warmup=5)}
+    collector = Coverage.current()
+    if collector is not None:
+        collector.stop()
+    try:
+        results = {
+            result.name: result for result in await script.main(runs=30, events=300, warmup=5)
+        }
+    finally:
+        if collector is not None:
+            collector.start()
 
     assert set(results) == {
         "baseline",

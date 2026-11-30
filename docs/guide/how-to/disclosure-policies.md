@@ -91,8 +91,8 @@ catch a policy regression before it reaches users.
 - **Withheld sections are empty** for each restricted audience.
 - **Sensitive values never appear** in `model_dump_json()`. Check identifiers,
   scores, and names, not only section lengths.
-- **Withholding is announced.** `disclosure` explains every withheld section,
-  so a reader knows the explanation is partial.
+- **Withholding is announced when permitted.** `disclosure` uses fixed notices;
+  policy-supplied reasons are filtered before being added.
 - **A failing policy fails closed.** Register a provider that raises, and
   assert that `explain_decision` raises `XAIInstrumentationError` instead of
   returning an unfiltered explanation.

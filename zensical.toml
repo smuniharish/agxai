@@ -48,7 +48,6 @@ nav = [
     "integrations/index.md",
     { "LangGraph and LangChain" = "integrations/langgraph.md" },
     { "Custom frameworks" = "integrations/custom-frameworks.md" },
-    { "LangSmith" = "integrations/langsmith.md" },
     { "Langfuse" = "integrations/langfuse.md" },
     { "OpenTelemetry" = "integrations/opentelemetry.md" },
     { "Why agxai next to tracing" = "integrations/why-agxai.md" },

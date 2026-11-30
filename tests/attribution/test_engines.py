@@ -62,6 +62,32 @@ async def test_rule_attribution_normalizes_and_handles_missing_decision() -> Non
     assert empty.subject_id == record.id
 
 
+async def test_normalization_handles_extremely_large_finite_scores() -> None:
+    ctx = context()
+    decision = Decision(
+        context=ctx,
+        decision_type="routing",
+        selected_action="review",
+        factors=[DecisionFactor(name="a", weight=1e308), DecisionFactor(name="b", weight=-1e308)],
+    )
+
+    result = await RuleBasedAttribution().attribute(
+        ExplanationContext(execution=execution(ctx), decision=decision)
+    )
+
+    assert [item.score for item in result.contributions] == pytest.approx([0.5, -0.5])
+
+
+async def test_conflicting_duplicate_evidence_ids_are_rejected() -> None:
+    ctx = context()
+    first = Evidence(evidence_type="rule", context=ctx, summary="first")
+    conflicting = first.model_copy(update={"summary": "different"})
+    context_ = ExplanationContext(execution=execution(ctx), evidence=[first, conflicting])
+
+    with pytest.raises(ValueError, match="duplicate evidence"):
+        await EvidenceAttribution().attribute(context_)
+
+
 @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
 async def test_non_finite_rule_scores_are_rejected(bad: float) -> None:
     engine = RuleBasedAttribution({"risk": lambda *_: bad})

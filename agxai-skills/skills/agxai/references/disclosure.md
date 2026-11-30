@@ -1,6 +1,6 @@
 # Disclosure and explanations
 
-Read this file when audiences must see different explanations, or when a model should phrase them. Copy `assets/test_disclosure_policy.py` into the project's tests and adapt it.
+Read this file when audiences must see different explanations, or when a model should select approved text. Copy `assets/test_disclosure_policy.py` into the project's tests and adapt it.
 
 ## Different explanations per audience
 
@@ -29,6 +29,7 @@ class CustomerSafePolicy(PolicyProvider):
             allowed=True,
             audience=context.audience,
             denied_fields={"contributing_factors", "supporting_evidence"} if end_user else set(),
+            withhold_related=False,
             reason="Customers receive the outcome and reasons only." if end_user else None,
         )
 
@@ -39,13 +40,17 @@ runtime.register(PolicyProvider, CustomerSafePolicy())
 - Withholding `contributing_factors` also removes factor values from
   `reasons`.
 - `allowed_fields`, when non-empty, is an allowlist of sections.
+- By default, any applicable restriction beyond the built-in raw-content and
+  private-memory restrictions withholds the entire explanation. The LLM and
+  custom engines are not called. Set `withhold_related=False` only when partial
+  disclosure has been explicitly reviewed and is intended.
 - Test every audience, and check the serialized explanation for values that
   must never appear. Start from `assets/test_disclosure_policy.py`.
 
 ## LLM-phrased explanations
 
 The structured engine is deterministic and needs no model. To have a model
-phrase the explanation, both opt-ins are required:
+select from approved sentences, both opt-ins are required:
 
 ```python
 from agxai import ExplanationEngine, LLMExplanationEngine, XAIConfig, XAIRuntime
@@ -54,6 +59,12 @@ runtime = XAIRuntime(XAIConfig(llm_explanation_enabled=True, operation_timeout_s
 runtime.register(ExplanationEngine, LLMExplanationEngine(model, enabled=True, timeout=45))
 ```
 
-The model receives only the policy-filtered record and is told which sections
-were withheld. Its reply is validated; an invalid or late reply raises
-`XAIInstrumentationError`, so keep a structured fallback for that case.
+The model receives only the approved summary and reasons, schema, and fixed
+instructions. It must copy the summary and select only complete approved
+reasons; no separate evidence, metadata, or policy details are sent. Free-form
+paraphrases and model disclosure notes are rejected. When a policy restricts
+any field, the default is to withhold the whole explanation and skip the model.
+If `withhold_related=False` explicitly opts into partial disclosure, Unicode
+normalization and common encoding checks (at most three decoding layers) do not
+detect every semantic inference or arbitrary encoding. An invalid or late reply raises
+`XAIInstrumentationError`, so keep a structured fallback.

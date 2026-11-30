@@ -51,8 +51,8 @@ body:
         A minimal, self-contained code sample (ideally a runnable script)
         that reproduces the issue. Include which providers are registered on
         the `XAIRuntime` (for example the default `InMemoryProvenanceStore`
-        or your own `ProvenanceStore` subclass, and any LangSmith, Langfuse,
-        or OpenTelemetry observability adapter).
+        or your own `ProvenanceStore` subclass, and any Langfuse or
+        OpenTelemetry observability adapter).
       render: python
     validations:
       required: true

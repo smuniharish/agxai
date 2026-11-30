@@ -124,10 +124,12 @@ class InMemoryProvenanceStore(ProvenanceStore):
 
     async def write(self, item: StoredItem) -> None:
         """Insert or replace ``item``; the latest write of a record wins."""
-        self._ensure_open()
+        with self._lock:
+            self._ensure_open()
         record = _Record.of(item)
         key = record.key
         with self._lock:
+            self._ensure_open()
             previous = self._records.get(key)
             if previous is not None:
                 self._unindex(key, previous)
@@ -136,8 +138,8 @@ class InMemoryProvenanceStore(ProvenanceStore):
 
     async def get(self, entity_id: str, *, context: ExecutionContext) -> StoredItem | None:
         """Return a copy of the record whose ``id`` is ``entity_id`` in the context's run."""
-        self._ensure_open()
         with self._lock:
+            self._ensure_open()
             keys = self._by_id.get((_scope(context), entity_id), ())
             matches = [self._records[key] for key in keys]
         if len(matches) > 1:
@@ -146,10 +148,10 @@ class InMemoryProvenanceStore(ProvenanceStore):
 
     async def query(self, query: StoreQuery) -> AsyncIterator[StoredItem]:
         """Yield copies of the records matching a `StoreFilter`."""
-        self._ensure_open()
-        if not isinstance(query, StoreFilter):
-            raise TypeError("InMemoryProvenanceStore requires StoreFilter")
         with self._lock:
+            self._ensure_open()
+            if not isinstance(query, StoreFilter):
+                raise TypeError("InMemoryProvenanceStore requires StoreFilter")
             if query.run_id is None:
                 keys = self._by_tenant.get((query.application_id, query.tenant_id), {})
             else:
@@ -184,8 +186,8 @@ class InMemoryProvenanceStore(ProvenanceStore):
 
     async def delete_run(self, context: ExecutionContext) -> int:
         """Delete every record of the context's run; return how many were deleted."""
-        self._ensure_open()
         with self._lock:
+            self._ensure_open()
             keys = list(self._by_run.get(_scope(context), ()))
             for key in keys:
                 self._unindex(key, self._records.pop(key))
@@ -193,7 +195,8 @@ class InMemoryProvenanceStore(ProvenanceStore):
 
     async def close(self) -> None:
         """Reject further reads and writes."""
-        self._closed = True
+        with self._lock:
+            self._closed = True
 
     def _links(
         self,
@@ -201,8 +204,8 @@ class InMemoryProvenanceStore(ProvenanceStore):
         entity_id: str,
         context: ExecutionContext,
     ) -> tuple[ProvenanceLink, ...]:
-        self._ensure_open()
         with self._lock:
+            self._ensure_open()
             records = [self._records[key] for key in index.get((_scope(context), entity_id), ())]
         records.sort(key=lambda record: record.order)
         return tuple(cast("ProvenanceLink", record.load()) for record in records)

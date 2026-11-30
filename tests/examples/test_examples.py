@@ -17,7 +17,7 @@ from langchain_core.messages import AIMessage
 from tests.fakes import ScriptedChatModel, scripted_model, tool_call
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 
@@ -137,7 +137,7 @@ def test_llm_examples_run_with_a_scripted_model(
     shared = importlib.import_module("_shared")
 
     @asynccontextmanager
-    async def chat_model() -> AsyncIterator[ScriptedChatModel]:
+    async def chat_model() -> AsyncGenerator[ScriptedChatModel, None]:
         yield scripted_model(*replies)
 
     monkeypatch.setattr(shared, "chat_model", chat_model)

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import threading
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -12,10 +13,12 @@ from agxai import (
     AttributionEngine,
     CaptureMode,
     CapturePolicy,
+    Decision,
     DecisionFactor,
     Evidence,
     Execution,
     ExecutionStatus,
+    Explanation,
     ExplanationEngine,
     FailureMode,
     LLMExplanationEngine,
@@ -31,6 +34,7 @@ from agxai import (
     Run,
     RunInterrupt,
     SourceReference,
+    StructuredExplanationEngine,
     ToolStatus,
     XAIConfig,
     XAIInstrumentationError,
@@ -442,9 +446,193 @@ async def test_record_artifact_validates_the_run() -> None:
     own = Evidence(evidence_type="rule", context=run.execution.context)
     foreign = Evidence(evidence_type="rule", context=execution().context)
 
-    assert await runtime.record_artifact(own, run=run) is own
+    captured = await runtime.record_artifact(own, run=run)
+    assert captured == own
+    assert captured is not own
     with pytest.raises(ValueError, match="does not match"):
         await runtime.record_artifact(foreign, run=run)
+
+
+async def test_external_artifacts_are_copied_sanitized_and_scoped_to_the_full_run() -> None:
+    plugin = RecordingPlugin()
+    runtime = XAIRuntime(plugins=(plugin,))
+    run = await runtime.start_run()
+    original = Decision(
+        context=run.execution.context,
+        decision_type="routing",
+        selected_action="review",
+        factors=[DecisionFactor(name="api_key", value="FACTOR_SECRET_123")],
+        metadata={"nested": [{"password": "NESTED_SECRET_123"}]},
+    )
+
+    captured = await runtime.record_artifact(original, run=run)
+
+    assert captured is not original
+    assert "FACTOR_SECRET_123" not in captured.model_dump_json()
+    assert "NESTED_SECRET_123" not in captured.model_dump_json()
+    assert original.factors[0].value == "FACTOR_SECRET_123"
+    assert plugin.artifacts == [captured]
+
+    for field in ("application_id", "tenant_id"):
+        foreign = original.model_copy(
+            update={"context": original.context.model_copy(update={field: "another"})}
+        )
+        with pytest.raises(ValueError, match="context"):
+            await runtime.record_artifact(foreign, run=run)
+
+
+async def test_runtime_plugin_dispatch_enforces_ownership_and_configured_redaction() -> None:
+    plugin = RecordingPlugin()
+    runtime = XAIRuntime(config=XAIConfig(redaction_patterns=(r"CUST-\d+",)), plugins=(plugin,))
+    run = await runtime.start_run()
+    original = Evidence(
+        evidence_type="rule", context=run.execution.context, summary="Account CUST-98321"
+    )
+    foreign = original.model_copy(
+        update={"context": original.context.model_copy(update={"tenant_id": "another"})}
+    )
+
+    with pytest.raises(ValueError, match="owned"):
+        await runtime.plugins.record(foreign)
+    await runtime.plugins.record(original)
+
+    assert len(plugin.artifacts) == 1
+    assert "CUST-98321" not in plugin.artifacts[0].model_dump_json()
+    assert original.summary == "Account CUST-98321"
+
+
+async def test_runtime_plugin_dispatch_rejects_work_once_shutdown_begins() -> None:
+    class BlockingFlushPlugin(RecordingPlugin):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def flush(self) -> None:
+            self.started.set()
+            await self.release.wait()
+            await super().flush()
+
+    plugin = BlockingFlushPlugin()
+    runtime = XAIRuntime(plugins=(plugin,))
+    run = await runtime.start_run()
+    closing = asyncio.create_task(runtime.close())
+    await plugin.started.wait()
+    try:
+        with pytest.raises(RuntimeError, match="closed"):
+            await runtime.plugins.record(
+                Evidence(evidence_type="rule", context=run.execution.context)
+            )
+        with pytest.raises(RuntimeError, match="closed"):
+            await runtime.plugins.flush()
+    finally:
+        plugin.release.set()
+        await closing
+    assert plugin.artifacts == []
+
+
+async def test_spawned_plugin_task_cannot_reuse_an_expired_runtime_operation() -> None:
+    class SpawningPlugin(RecordingPlugin):
+        def __init__(self) -> None:
+            super().__init__()
+            self.dispatch: asyncio.Task[None] | None = None
+            self.go = asyncio.Event()
+            self.flushing = asyncio.Event()
+            self.finish_flush = asyncio.Event()
+
+        async def record(self, artifact) -> None:
+            if self.dispatch is None:
+
+                async def later() -> None:
+                    await self.go.wait()
+                    await runtime.plugins.record(artifact)
+
+                self.dispatch = asyncio.create_task(later())
+            await super().record(artifact)
+
+        async def flush(self) -> None:
+            self.flushing.set()
+            await self.finish_flush.wait()
+            await super().flush()
+
+    plugin = SpawningPlugin()
+    runtime = XAIRuntime(plugins=(plugin,))
+    run = await runtime.start_run()
+    await runtime.record_artifact(
+        Evidence(evidence_type="rule", context=run.execution.context), run=run
+    )
+    assert plugin.dispatch is not None
+    closing = asyncio.create_task(runtime.close())
+    await plugin.flushing.wait()
+    plugin.go.set()
+    try:
+        with pytest.raises(RuntimeError, match="closed"):
+            await plugin.dispatch
+    finally:
+        plugin.finish_flush.set()
+        await closing
+    assert len(plugin.artifacts) == 1
+
+
+async def test_spawned_task_can_close_runtime_after_parent_operation_finishes() -> None:
+    class SpawningPlugin(RecordingPlugin):
+        def __init__(self) -> None:
+            super().__init__()
+            self.close_task: asyncio.Task[None] | None = None
+            self.go = asyncio.Event()
+
+        async def record(self, artifact) -> None:
+            async def later() -> None:
+                await self.go.wait()
+                await runtime.close()
+
+            self.close_task = asyncio.create_task(later())
+            await super().record(artifact)
+
+    plugin = SpawningPlugin()
+    runtime = XAIRuntime(plugins=(plugin,))
+    run = await runtime.start_run()
+    await runtime.record_artifact(
+        Evidence(evidence_type="rule", context=run.execution.context), run=run
+    )
+    assert plugin.close_task is not None
+    plugin.go.set()
+    await plugin.close_task
+    assert plugin.log == ["plugin.record", "plugin.flush", "plugin.close"]
+
+
+async def test_plugin_cannot_close_runtime_during_its_provider_call() -> None:
+    class ReentrantPlugin(RecordingPlugin):
+        async def record(self, artifact) -> None:
+            await runtime.close()
+
+    runtime = XAIRuntime(config=XAIConfig(failure_mode="fail_closed"), plugins=(ReentrantPlugin(),))
+    run = await runtime.start_run()
+
+    with pytest.raises(XAIInstrumentationError) as error:
+        await asyncio.wait_for(
+            runtime.record_artifact(
+                Evidence(evidence_type="rule", context=run.execution.context), run=run
+            ),
+            timeout=1,
+        )
+    assert isinstance(error.value.__cause__, RuntimeError)
+    await runtime.close()
+
+
+async def test_free_text_capture_and_exception_messages_are_sanitized() -> None:
+    plugin = RecordingPlugin()
+    runtime = XAIRuntime(plugins=(plugin,))
+    run = await runtime.start_run()
+
+    evidence = await runtime.record_evidence(
+        "rule", summary="Authorization: Bearer CAPTURE_SECRET_123", run=run
+    )
+    await runtime.finish_run(run, ValueError("password=EXCEPTION_SECRET_123"))
+
+    assert "CAPTURE_SECRET_123" not in evidence.model_dump_json()
+    assert "CAPTURE_SECRET_123" not in plugin.artifacts[0].model_dump_json()
+    assert "EXCEPTION_SECRET_123" not in run.execution.model_dump_json()
 
 
 async def test_capture_policy_can_drop_events() -> None:
@@ -507,7 +695,7 @@ async def test_fail_open_records_errors_without_interrupting(
     failures = [record for record in caplog.records if record.name == "agxai.runtime.runtime"]
     assert len(failures) == 4
     assert all(record.levelno == logging.WARNING for record in failures)
-    assert all(record.exc_info and record.exc_info[0] is OSError for record in failures)
+    assert all(record.exc_info is None for record in failures)
     assert "fail-open" in failures[0].getMessage()
 
 
@@ -550,6 +738,19 @@ async def test_fail_closed_raises_with_the_cause() -> None:
     assert runtime.errors == (raised.value.__cause__,)
 
 
+async def test_fail_open_logs_do_not_contain_provider_credentials(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    runtime = make_runtime()
+    runtime.register(ProvenanceStore, FailingStore(OSError("password=LOG_SECRET_843")))
+
+    with caplog.at_level(logging.WARNING, logger="agxai"):
+        await runtime.start_run()
+
+    assert "LOG_SECRET_843" not in caplog.text
+    assert REDACTED in caplog.text
+
+
 async def test_strict_mode_requires_sinks_and_plugins() -> None:
     runtime = make_runtime(failure_mode="strict")
     run = await runtime.start_run()
@@ -562,9 +763,13 @@ async def test_strict_mode_requires_sinks_and_plugins() -> None:
     assert await runtime.record_evidence("rule", run=run)
 
     runtime.registry.remove(ProvenanceStore)
-    await runtime.record_provenance("a", "b", "r", run=run)
+    with pytest.raises(XAIInstrumentationError, match="provenance store"):
+        await runtime.record_provenance("a", "b", "r", run=run)
+    runtime.register(ObservabilityProvider, RecordingObservability())
+    with pytest.raises(XAIInstrumentationError, match="provenance store"):
+        await runtime.record_provenance("a", "b", "r", run=run)
     runtime.registry.remove(ObservabilityProvider)
-    with pytest.raises(XAIInstrumentationError, match="sink"):
+    with pytest.raises(XAIInstrumentationError, match="provenance store"):
         await runtime.record_provenance("a", "b", "r", run=run)
 
     lenient = make_runtime()
@@ -601,6 +806,171 @@ async def test_explain_reuses_supplied_attribution() -> None:
     await runtime.explain(context_.model_copy(update={"attribution": attribution}))
 
     assert calls == []
+
+
+async def test_custom_llm_engine_receives_only_disclosable_context() -> None:
+    runtime = make_runtime(llm_explanation_enabled=True)
+    original = explanation_context(audience="end_user")
+    assert original.decision is not None
+    captured: list[str] = []
+
+    class Restricted(PolicyProvider):
+        async def evaluate(self, context, action):
+            return PolicyDecision(
+                context=context.execution.context,
+                policy_id="restricted",
+                action=action,
+                allowed=True,
+                audience=context.audience,
+                denied_fields={
+                    "selected_action",
+                    "decision_type",
+                    "candidate_actions",
+                    "contributing_factors",
+                    "supporting_evidence",
+                    "confidence",
+                    "metadata",
+                },
+            )
+
+    class CustomLLM(ExplanationEngine):
+        requires_llm = True
+
+        async def explain(self, context):
+            captured.append(context.model_dump_json())
+            return await StructuredExplanationEngine().explain(context)
+
+    runtime.register(PolicyProvider, Restricted())
+    runtime.register(ExplanationEngine, CustomLLM())
+    result = await runtime.explain(original)
+
+    assert captured == []
+    assert result.summary == "Explanation withheld by policy."
+    for forbidden in ("HUMAN_REVIEW", "AUTO_APPROVE", "routing", "0.91", "fraud://8841"):
+        assert forbidden not in result.model_dump_json()
+
+
+async def test_related_withholding_skips_attribution_provider() -> None:
+    runtime = make_runtime()
+    calls = 0
+
+    class CountingAttribution(AttributionEngine):
+        async def attribute(self, context):
+            nonlocal calls
+            calls += 1
+            raise AssertionError("attribution must not run when related fields are withheld")
+
+    runtime.register(AttributionEngine, CountingAttribution())
+    context_ = explanation_context(
+        policies=[
+            PolicyDecision(
+                context=execution().context,
+                policy_id="deny-action",
+                action=PolicyAction.EXPOSE,
+                allowed=True,
+                denied_fields={"selected_action"},
+            )
+        ]
+    )
+
+    result = await runtime.explain(context_)
+
+    assert calls == 0
+    assert result.summary == "Explanation withheld by policy."
+
+
+@pytest.mark.parametrize("deny_action", [False, True])
+async def test_external_explanation_context_uses_runtime_redaction_before_llm(
+    deny_action: bool,
+) -> None:
+    prompts: list[str] = []
+
+    def respond(prompt: str) -> str:
+        import json
+
+        prompts.append(prompt)
+        payload = json.loads(prompt)
+        return json.dumps({"summary": payload["approved_summary"], "reasons": []})
+
+    from langchain_core.runnables import RunnableLambda
+
+    runtime = make_runtime(
+        llm_explanation_enabled=True, redaction_patterns=(r"CUST-\d+", "selected_action")
+    )
+    runtime.register(ExplanationEngine, LLMExplanationEngine(RunnableLambda(respond), enabled=True))
+    original = explanation_context()
+    assert original.decision is not None
+    original.decision.selected_action = "account CUST-98321"
+    original.evidence[0].summary = "customer CUST-98321"
+    if deny_action:
+        original.policies.append(
+            PolicyDecision(
+                context=original.execution.context,
+                policy_id="deny-action",
+                action=PolicyAction.EXPOSE,
+                allowed=True,
+                denied_fields={"selected_action"},
+                withhold_related=False,
+            )
+        )
+
+    result = await runtime.explain(original)
+
+    assert "CUST-98321" not in result.model_dump_json()
+    assert "CUST-98321" not in prompts[0]
+    assert ("account" in result.summary) is not deny_action
+    assert original.decision.selected_action == "account CUST-98321"
+
+
+async def test_custom_engine_cannot_return_withheld_text() -> None:
+    runtime = make_runtime()
+    original = explanation_context()
+
+    class Restricted(PolicyProvider):
+        async def evaluate(self, context, action):
+            return PolicyDecision(
+                context=context.execution.context,
+                policy_id="restricted",
+                action=action,
+                allowed=True,
+                denied_fields={"selected_action"},
+            )
+
+    class Malicious(ExplanationEngine):
+        async def explain(self, context):
+            return Explanation(
+                context=context.execution.context,
+                audience=context.audience,
+                summary="HUMAN_REVIEW",
+            )
+
+    runtime.register(PolicyProvider, Restricted())
+    runtime.register(ExplanationEngine, Malicious())
+    result = await runtime.explain(original)
+    assert result.summary == "Explanation withheld by policy."
+
+
+@pytest.mark.parametrize("mismatch", ["tenant", "audience", "action"])
+async def test_explain_rejects_mismatched_policy_decisions(mismatch: str) -> None:
+    runtime = make_runtime()
+    original = explanation_context(audience="end_user")
+
+    class WrongScope(PolicyProvider):
+        async def evaluate(self, context, action):
+            policy_context = context.execution.context.model_copy(
+                update={"tenant_id": "other"} if mismatch == "tenant" else {}
+            )
+            return PolicyDecision(
+                context=policy_context,
+                policy_id="wrong",
+                action=PolicyAction.CAPTURE if mismatch == "action" else action,
+                allowed=True,
+                audience="developer" if mismatch == "audience" else context.audience,
+            )
+
+    runtime.register(PolicyProvider, WrongScope())
+    with pytest.raises(XAIInstrumentationError, match="policy"):
+        await runtime.explain(original)
 
 
 async def test_llm_gate_fails_fast_before_any_policy_or_model_work() -> None:
@@ -675,6 +1045,24 @@ async def test_explain_decision_uses_the_run_and_its_referenced_evidence() -> No
         await runtime.explain_decision(decision, run=other)
 
 
+async def test_runtime_rejects_foreign_forged_and_reassigned_runs() -> None:
+    plugin = RecordingPlugin()
+    owner = make_runtime()
+    other = XAIRuntime(application_id="app", tenant_id="tenant", plugins=(plugin,))
+    run = await owner.start_run()
+    artifact = Evidence(context=run.execution.context, evidence_type="rule")
+
+    with pytest.raises(ValueError, match="owned"):
+        await other.record_artifact(artifact, run=run)
+    with pytest.raises(ValueError, match="owned"):
+        await owner.record_artifact(artifact, run=Run(run.execution.model_copy(deep=True)))
+
+    run.execution.context.tenant_id = "other"
+    with pytest.raises(ValueError, match="context"):
+        await owner.record_artifact(artifact, run=run)
+    assert plugin.artifacts == []
+
+
 async def test_collect_runs_follows_the_context() -> None:
     runtime, other = make_runtime(), make_runtime()
 
@@ -722,6 +1110,158 @@ async def test_flush_reaches_observability_and_plugins() -> None:
     assert runtime.errors == ()
 
 
+async def test_flush_attempts_plugins_when_observer_fails() -> None:
+    observer, plugin = RecordingObservability(fail=True), RecordingPlugin()
+    runtime = XAIRuntime(config=XAIConfig(failure_mode="fail_closed"), plugins=(plugin,))
+    runtime.register(ObservabilityProvider, observer)
+
+    with pytest.raises(XAIInstrumentationError, match="ConnectionError"):
+        await runtime.flush()
+
+    assert observer.flushed == 1
+    assert plugin.log == ["plugin.flush"]
+
+
+async def test_flush_preserves_failures_from_observer_and_plugins() -> None:
+    observer, plugin = RecordingObservability(fail=True), RecordingPlugin(fail=True)
+    runtime = XAIRuntime(config=XAIConfig(failure_mode="fail_closed"), plugins=(plugin,))
+    runtime.register(ObservabilityProvider, observer)
+
+    with pytest.raises(XAIInstrumentationError) as error:
+        await runtime.flush()
+
+    assert isinstance(error.value.__cause__, ExceptionGroup)
+    assert len(error.value.__cause__.exceptions) == 2
+    assert observer.flushed == 1
+    assert plugin.log == ["plugin.flush"]
+
+
+async def test_concurrent_close_waits_for_inflight_emission_and_rejects_new_work() -> None:
+    class BlockingObserver(RecordingObservability):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def emit(self, event) -> None:
+            self.started.set()
+            await self.release.wait()
+            assert self.closed == 0
+            await super().emit(event)
+
+    observer = BlockingObserver()
+    runtime = make_runtime()
+    runtime.register(ObservabilityProvider, observer)
+    start = asyncio.create_task(runtime.start_run())
+    await observer.started.wait()
+    closers = [asyncio.create_task(runtime.close()) for _ in range(3)]
+    await asyncio.sleep(0.01)
+
+    try:
+        assert observer.closed == 0
+        with pytest.raises(RuntimeError, match="closed"):
+            await runtime.start_run()
+    finally:
+        observer.release.set()
+    run = await start
+    await asyncio.gather(*closers)
+
+    assert observer.flushed == observer.closed == 1
+    with pytest.raises(RuntimeError, match="closed"):
+        await runtime.record_evidence("rule", run=run)
+
+
+async def test_repeated_close_cancellation_still_finishes_cleanup() -> None:
+    class BlockingPlugin(RecordingPlugin):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def close(self) -> None:
+            self.started.set()
+            await self.release.wait()
+            await super().close()
+
+    plugin = BlockingPlugin()
+    runtime = XAIRuntime(plugins=(plugin,))
+    closing = asyncio.create_task(runtime.close())
+    await plugin.started.wait()
+    closing.cancel()
+    await asyncio.sleep(0)
+    closing.cancel()
+    await asyncio.sleep(0)
+    plugin.release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    assert plugin.log == ["plugin.flush", "plugin.close"]
+    await runtime.close()
+
+
+async def test_cancelled_runtime_close_reports_failure_and_finishes_all_cleanup(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class BlockingFailure(RecordingObservability):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def close(self) -> None:
+            self.started.set()
+            await self.release.wait()
+            raise ConnectionError("close failed")
+
+    observer, plugin = BlockingFailure(), RecordingPlugin()
+    runtime = XAIRuntime(config=XAIConfig(failure_mode="fail_closed"), plugins=(plugin,))
+    runtime.register(ObservabilityProvider, observer)
+    owner = asyncio.create_task(runtime.close())
+    await observer.started.wait()
+    waiter = asyncio.create_task(runtime.close())
+    await asyncio.sleep(0)
+    owner.cancel()
+    await asyncio.sleep(0)
+    observer.release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    with pytest.raises(XAIInstrumentationError, match="ConnectionError"):
+        await waiter
+    assert plugin.log == ["plugin.flush", "plugin.close"]
+    assert "Runtime cleanup failed while shutdown was cancelled" in caplog.text
+
+
+async def test_close_drains_operations_and_coordinates_across_event_loops() -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    class BlockingObserver(RecordingObservability):
+        async def emit(self, event) -> None:
+            started.set()
+            await asyncio.to_thread(release.wait)
+            assert self.closed == 0
+            await super().emit(event)
+
+    observer = BlockingObserver()
+    runtime = make_runtime()
+    runtime.register(ObservabilityProvider, observer)
+    operation = asyncio.create_task(asyncio.to_thread(lambda: asyncio.run(runtime.start_run())))
+    assert await asyncio.to_thread(started.wait, 2)
+    first = asyncio.create_task(runtime.close())
+    second = asyncio.create_task(asyncio.to_thread(lambda: asyncio.run(runtime.close())))
+    await asyncio.sleep(0.02)
+    try:
+        assert not first.done()
+        assert not second.done()
+    finally:
+        release.set()
+    await asyncio.wait_for(asyncio.gather(operation, first, second), 2)
+
+    assert observer.flushed == observer.closed == 1
+    assert runtime._slots._free == runtime.config.max_concurrency
+
+
 async def test_lifecycle_calls_skip_unregistered_capabilities() -> None:
     runtime = make_runtime()
     runtime.registry.remove(ObservabilityProvider)
@@ -743,17 +1283,14 @@ async def test_slow_operations_time_out_and_concurrency_is_bounded() -> None:
     assert isinstance(runtime.errors[-1], TimeoutError)
 
     bounded = make_runtime(max_concurrency=1, operation_timeout_seconds=0.05)
+    bounded_run = await bounded.start_run()
     await bounded._slots.acquire()
     try:
-        await bounded.record_provenance("a", "b", "r", run=detached_run(bounded))
+        await bounded.record_provenance("a", "b", "r", run=bounded_run)
     finally:
         bounded._slots.release()
     assert any("instrumentation slot" in str(error) for error in bounded.errors)
     assert bounded._slots._free == 1
-
-
-def detached_run(runtime: XAIRuntime) -> Run:
-    return Run(execution(runtime.context_from_config()))
 
 
 async def test_cancellation_is_never_swallowed() -> None:
@@ -855,6 +1392,123 @@ async def test_waiters_on_closed_loops_are_skipped() -> None:
     assert slots._free == 1
 
 
+async def test_stopped_loop_waiter_does_not_strand_a_slot() -> None:
+    slots = runtime_module._Slots(1)
+    await slots.acquire()
+    ready, stopped, restart = threading.Event(), threading.Event(), threading.Event()
+    loops: list[asyncio.AbstractEventLoop] = []
+
+    def wait_on_another_loop() -> bool:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        loops.append(loop)
+        waiter = loop.create_task(slots.acquire())
+        loop.call_soon(ready.set)
+        try:
+            loop.run_forever()
+            stopped.set()
+            if not restart.wait(5):
+                raise TimeoutError("test did not restart the waiter loop")
+            loop.run_until_complete(asyncio.sleep(0))
+            cancelled_by_release = waiter.cancelled()
+            if not waiter.done():
+                waiter.cancel()
+                loop.run_until_complete(asyncio.gather(waiter, return_exceptions=True))
+            return cancelled_by_release
+        finally:
+            loop.close()
+
+    worker = asyncio.create_task(asyncio.to_thread(wait_on_another_loop))
+    assert await asyncio.to_thread(ready.wait, 2)
+    loop = loops[0]
+    live_waiter = None
+    try:
+        loop.call_soon_threadsafe(loop.stop)
+        assert await asyncio.to_thread(stopped.wait, 2)
+        live_waiter = asyncio.create_task(slots.acquire())
+        await asyncio.sleep(0)
+        slots.release()
+        await asyncio.wait_for(live_waiter, timeout=0.2)
+        slots.release()
+        assert slots._free == 1
+    finally:
+        if loop.is_running():
+            loop.call_soon_threadsafe(loop.stop)
+        restart.set()
+        cancelled_by_release = await asyncio.wait_for(worker, timeout=2)
+    assert cancelled_by_release
+
+
+@pytest.mark.parametrize("after_delivery", [False, True])
+@pytest.mark.parametrize("live_before_stop", [False, True])
+async def test_loop_stopping_after_grant_does_not_strand_or_duplicate_slot(
+    after_delivery: bool, live_before_stop: bool
+) -> None:
+    slots = runtime_module._Slots(1)
+    await slots.acquire()
+    ready, blocked, stop, stopped, restart = (threading.Event() for _ in range(5))
+    loops: list[asyncio.AbstractEventLoop] = []
+
+    def wait_on_another_loop() -> bool:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        loops.append(loop)
+        waiter = loop.create_task(slots.acquire())
+        loop.call_soon(ready.set)
+        try:
+            loop.run_forever()
+            stopped.set()
+            if not restart.wait(5):
+                raise TimeoutError("test did not restart the waiter loop")
+            loop.run_until_complete(asyncio.sleep(0))
+            loop.run_until_complete(asyncio.gather(waiter, return_exceptions=True))
+            return waiter.cancelled()
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+                loop.run_until_complete(asyncio.gather(waiter, return_exceptions=True))
+            loop.close()
+
+    worker = asyncio.create_task(asyncio.to_thread(wait_on_another_loop))
+    assert await asyncio.to_thread(ready.wait, 2)
+    loop = loops[0]
+
+    def block_then_stop() -> None:
+        blocked.set()
+        if not stop.wait(5):
+            raise TimeoutError("test did not release the waiter loop")
+        if not after_delivery:
+            loop.stop()
+
+    loop.call_soon_threadsafe(block_then_stop)
+    assert await asyncio.to_thread(blocked.wait, 2)
+    live = None
+    if live_before_stop:
+        live = asyncio.create_task(slots.acquire())
+        await asyncio.sleep(0)
+    slots.release()
+    if after_delivery:
+        loop.call_soon_threadsafe(loop.stop)
+    stop.set()
+    try:
+        assert await asyncio.to_thread(stopped.wait, 2)
+        if live is None:
+            live = asyncio.create_task(slots.acquire())
+        await asyncio.wait_for(live, timeout=1)
+        restart.set()
+        assert await asyncio.wait_for(worker, timeout=2)
+        assert slots._free == 0
+        slots.release()
+        assert slots._free == 1
+    finally:
+        stop.set()
+        restart.set()
+        if live is not None and not live.done():
+            live.cancel()
+        if not worker.done():
+            await asyncio.wait_for(worker, timeout=2)
+
+
 @given(
     before=st.dictionaries(st.sampled_from("abcdef"), st.integers(0, 3), max_size=6),
     update=st.dictionaries(st.sampled_from("abcdef"), st.integers(0, 3), max_size=6),
@@ -953,3 +1607,126 @@ async def test_custom_capture_records_what_the_selector_returns_when_it_changed(
         else {change.path: (change.before, change.after) for change in transition.changes}
     )
     assert recorded == expected
+
+
+async def test_a_grant_delivered_to_a_finished_waiter_returns_the_slot() -> None:
+    slots = runtime_module._Slots(1)
+    await slots.acquire()
+    finished = asyncio.get_running_loop().create_future()
+    finished.cancel()
+    slots._grants[finished] = asyncio.get_running_loop()
+
+    slots._grant(finished)
+
+    assert finished not in slots._grants
+    assert slots._free == 1
+
+
+async def test_unrepresentable_exception_messages_are_refused() -> None:
+    runtime = make_runtime()
+    run = await runtime.start_run()
+    sanitize = runtime._sanitize_value
+    runtime._sanitize_value = lambda value: (  # pyrefly: ignore[bad-assignment]
+        {"raw": "unexpected"} if isinstance(value, BaseException) else sanitize(value)
+    )
+
+    with pytest.raises(ValueError, match="could not be sanitized"):
+        await runtime.finish_run(run, ValueError("boom"))
+
+
+@pytest.mark.parametrize("plugin_fails", [False, True])
+async def test_close_finishes_cleanup_and_reports_failures_when_a_step_is_cancelled(
+    plugin_fails: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    class CancellingObserver(RecordingObservability):
+        async def flush(self) -> None:
+            await super().flush()
+            raise asyncio.CancelledError
+
+    observer, plugin = CancellingObserver(), RecordingPlugin(fail=plugin_fails)
+    runtime = XAIRuntime(config=XAIConfig(failure_mode="fail_closed"), plugins=(plugin,))
+    runtime.register(ObservabilityProvider, observer)
+
+    with pytest.raises(asyncio.CancelledError):
+        await runtime.close()
+
+    assert observer.flushed == 1
+    assert observer.closed == 1
+    assert plugin.log == ["plugin.flush", "plugin.close"]
+    assert ("Runtime cleanup also failed during cancellation" in caplog.text) is plugin_fails
+
+
+async def test_strict_mode_accepts_events_delivered_to_an_observer_without_a_store() -> None:
+    observer = RecordingObservability()
+    runtime = make_runtime(failure_mode="strict")
+    run = await runtime.start_run()
+    runtime.registry.remove(ProvenanceStore)
+    runtime.register(ObservabilityProvider, observer)
+
+    await runtime.record_node(
+        "node", status=ExecutionStatus.COMPLETED, started_at=datetime.now(UTC), run=run
+    )
+
+    assert [type(event) for event in observer.events] == [NodeExecutionEvent]
+
+
+async def test_record_artifact_rejects_unsupported_models() -> None:
+    plugin = RecordingPlugin()
+    runtime = XAIRuntime(plugins=(plugin,))
+    run = await runtime.start_run()
+
+    with pytest.raises(TypeError, match="supported semantic model"):
+        await runtime.record_artifact(run.execution, run=run)  # pyrefly: ignore[bad-argument-type]
+
+    assert plugin.artifacts == []
+    assert run.artifacts == []
+
+
+async def test_record_artifact_rejects_scopes_altered_by_redaction() -> None:
+    plugin = RecordingPlugin()
+    runtime = XAIRuntime(
+        config=XAIConfig(redaction_patterns=(r"CUST-\d+",)),
+        application_id="app",
+        tenant_id="CUST-4242",
+        plugins=(plugin,),
+    )
+    run = await runtime.start_run()
+
+    with pytest.raises(ValueError, match="unsafe identifier"):
+        await runtime.record_artifact(
+            Evidence(evidence_type="rule", context=run.execution.context), run=run
+        )
+
+    assert plugin.artifacts == []
+
+
+async def test_flush_after_close_is_rejected() -> None:
+    runtime = make_runtime()
+    await runtime.close()
+
+    with pytest.raises(RuntimeError, match="closed"):
+        await runtime.flush()
+
+
+async def test_runtime_withhold_related_policy_survives_sanitization() -> None:
+    runtime = make_runtime(redaction_patterns=(r"withhold_related",))
+
+    class Related(PolicyProvider):
+        async def evaluate(self, context, action):
+            return PolicyDecision(
+                context=context.execution.context,
+                policy_id="related",
+                action=action,
+                allowed=True,
+                audience=context.audience,
+                denied_fields={"selected_action"},
+                withhold_related=True,
+            )
+
+    runtime.register(PolicyProvider, Related())
+    result = await runtime.explain(explanation_context(audience="end_user"))
+
+    rendered = result.model_dump_json()
+    for clue in ("HUMAN_REVIEW", "AUTO_APPROVE", "routing", "risk", "0.91", "review above"):
+        assert clue not in rendered
+    assert result.summary == "Explanation withheld by policy."

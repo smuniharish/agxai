@@ -128,7 +128,7 @@ def test_constrained_fields_are_validated() -> None:
     with pytest.raises(ValidationError):
         Explanation(context=context(), audience="developer", summary="")
     with pytest.raises(ValidationError):
-        RetrievedDocument.model_validate({"document_id": "d", "rank": 0})
+        RetrievedDocument.model_validate({"document_id": "d", "rank": int("0")})
 
 
 def test_open_vocabularies_accept_custom_strings() -> None:

@@ -44,6 +44,7 @@ def test_config_is_immutable() -> None:
         {"operation_timeout_seconds": 0},
         {"capture_state": "everything"},
         {"event_queue_size": 10},
+        {"redaction_patterns": ("[",)},
     ],
 )
 def test_invalid_or_unknown_settings_are_rejected(values: dict) -> None:

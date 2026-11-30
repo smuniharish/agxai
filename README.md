@@ -30,7 +30,7 @@ and LangChain out of the box, and with any other framework through one ABC.
 An agent routes a payment to human review. The customer asks why, and so does
 an auditor. Today the usual answers fall short:
 
-- **Traces show what ran, not why.** LangSmith, Langfuse and OpenTelemetry
+- **Traces show what ran, not why.** Langfuse and OpenTelemetry
   record spans, latency and tokens. They don't record which evidence a decision
   rested on, or which alternatives were rejected.
 - **Asking the model to explain itself gives a story, not evidence.** A
@@ -46,12 +46,12 @@ How agxai addresses each one:
 | Problem | What agxai does |
 | --- | --- |
 | Traces don't say why | Records evidence, decisions, alternatives and provenance as typed, versioned data, next to the execution it captures automatically |
-| Self-explanations aren't evidence | Builds explanations only from those records; it never records or invents a model's private reasoning |
-| Audiences need different views | A disclosure policy decides what each audience sees, and withheld sections are announced, never silently dropped |
+| Self-explanations aren't evidence | Builds explanations from recorded facts without requesting or inferring a model's private reasoning |
+| Audiences need different views | A disclosure policy controls explanation fields; disclosure notes are included when permitted |
 | Code tied to one framework | A framework-neutral core; LangGraph and LangChain are an optional extra, and other frameworks plug in through `FrameworkInstrumentor` |
 
-agxai doesn't replace your tracing. Its events can be sent to LangSmith,
-Langfuse or any OpenTelemetry backend, joined to your traces by run and trace
+agxai doesn't replace your tracing. Its events can be sent to Langfuse or
+any OpenTelemetry backend, joined to your traces by run and trace
 ID.
 
 ## Highlights
@@ -64,12 +64,12 @@ ID.
 - **Human-in-the-loop aware.** Interrupts and resumes are recorded with the
   reviewer's answer, and a resumed run is linked to the checkpoint and run it
   continues, even across processes.
-- **Explanations from records.** Attribution shows how much each factor and
-  piece of evidence contributed; every statement traces back to a record.
+- **Explanations from records.** Heuristic attribution scores the recorded
+  factors and evidence; it does not establish causal influence.
 - **Per-audience disclosure.** Developers, auditors, business owners and end
   users each get what their policy allows.
 - **Safe by default.** Captured state and metadata have credential-named keys
-  redacted, explanations fail closed, LLM phrasing needs two explicit opt-ins,
+  redacted, explanations fail closed, model-assisted selection needs two opt-ins,
   and instrumentation failures never break your graph unless you ask them to.
   See the [redaction limits](docs/guide/concepts/policies.md#redaction).
 - **Extensible through ABCs.** Subclass `FrameworkInstrumentor` for Agno,
@@ -90,17 +90,17 @@ Optional extras:
 | Extra | Adds |
 | --- | --- |
 | `langgraph` | LangGraph 1.x and LangChain Core 1.x instrumentation |
-| `langsmith` | `LangSmithObservability` |
 | `langfuse` | `LangfuseObservability` |
 | `otel` | `OpenTelemetryObservability` |
-| `llm-openai` | LLM-phrased explanations with `langchain-openai` |
+| `llm-openai` | Model-assisted selection of approved text with `langchain-openai` |
 | `all` | Every extra above |
 
 ## Quickstart
 
 A payment-review node records the fraud score as evidence and routes the
 payment to human review. The same decision is then explained to an auditor and
-to the customer, whose policy withholds the score:
+to the customer, whose policy withholds the score. This example explicitly
+opts into partial disclosure; review all visible fields for inference risks:
 
 ```python
 import asyncio
@@ -129,6 +129,7 @@ class HideScoresFromCustomers(PolicyProvider):
             allowed=True,
             audience=context.audience,
             denied_fields=hidden if context.audience == Audience.END_USER else set(),
+            withhold_related=False,
         )
 
 

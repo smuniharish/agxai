@@ -30,10 +30,13 @@ type Rule = Callable[[DecisionFactor, ExplanationContext], float]
 
 
 def _normalize(contributions: list[AttributionContribution]) -> list[AttributionContribution]:
-    total = math.fsum(abs(item.score) for item in contributions)
-    if not total:
+    scale = max((abs(item.score) for item in contributions), default=0.0)
+    if not scale:
         return contributions
-    return [item.model_copy(update={"score": item.score / total}) for item in contributions]
+    total = math.fsum(abs(item.score / scale) for item in contributions)
+    return [
+        item.model_copy(update={"score": (item.score / scale) / total}) for item in contributions
+    ]
 
 
 def _subject(context: ExplanationContext) -> UUID:
@@ -120,7 +123,12 @@ class EvidenceAttribution(AttributionEngine):
             referenced.update(context.decision.evidence_ids)
             for factor in context.decision.factors:
                 referenced.update(factor.evidence_ids)
-        unique = {item.id: item for item in context.evidence}
+        unique: dict[UUID, Evidence] = {}
+        for item in context.evidence:
+            previous = unique.get(item.id)
+            if previous is not None and previous != item:
+                raise ValueError("conflicting duplicate evidence IDs")
+            unique[item.id] = item
         considered = sorted(
             (item for item in unique.values() if not referenced or item.id in referenced),
             key=lambda item: str(item.id),

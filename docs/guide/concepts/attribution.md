@@ -1,6 +1,6 @@
 # Attribution
 
-Attribution answers "how much did each input contribute to this decision?". An
+Heuristic attribution scores the recorded inputs to a decision. An
 `AttributionEngine` turns a decision's factors and evidence into an
 `AttributionResult`: a list of signed contributions.
 
@@ -22,8 +22,10 @@ Attribution runs on demand, when you call `explain`, `explain_decision`, or
 | `RuleBasedAttribution` | Each decision factor. The score comes from a rule you supply for the factor's name (a constant or a function of the factor), else the factor's `weight`, else 1.0. |
 | `EvidenceAttribution` | Each piece of referenced evidence, as `confidence × quality`, where a missing value counts as 1.0. |
 
-`AttributionResult.confidence` is the mean evidence strength. It is `None` for
-`RuleBasedAttribution`, which carries no statistical confidence.
+`AttributionResult.confidence` is the arithmetic mean of the recorded evidence
+strengths (`confidence × quality`), before normalization. It is a heuristic,
+not statistical confidence or a calibrated probability. It is `None` for
+`RuleBasedAttribution`.
 
 ## Example
 
@@ -128,7 +130,6 @@ subclass the `AttributionEngine` abstract base class and implement one
 
 Built-in attribution distributes credit according to the **weights and evidence
 strengths you recorded**. It makes those weights explicit, comparable, and
-auditable. It does not measure causal influence or model sensitivity the way
-SHAP or counterfactual methods do. If you need such measures, compute them in
-your own engine and return them as an `AttributionResult`. Explanations will
-present them the same way.
+auditable. They are not causal impacts, model sensitivity, or statistically
+calibrated confidence. Experimental causal attribution requires an appropriate
+causal design and separate evidence; the built-in engines do not provide it.

@@ -27,7 +27,7 @@ is fixed. Ignores are narrow and name the third-party warning they silence.
 | `tests/integrations/langgraph` | Instrumentation of real LangGraph graphs: every entry point, output version, and stream mode; nodes, state, tools, retrievers; interrupts, static breakpoints, checkpoints, and resumed runs; subgraphs, `Send`, the functional API, node caching, `create_agent` |
 | `tests/attribution`, `tests/explanation` | Attribution math, explanation content, disclosure, the LLM engine with stub models |
 | `tests/storage` | The in-memory store, including a stateful property test and the store conformance kit |
-| `tests/observability` | Every adapter, against the real LangSmith, Langfuse, and OpenTelemetry SDKs |
+| `tests/observability` | Adapters against the Langfuse and OpenTelemetry SDKs |
 | `tests/examples` | Every example script, the PostgreSQL store example, and the README and documentation quickstarts |
 | `tests/skill` | Both Agent Skills: the reference validator, links, evals, the setup check, the store check, and the templates |
 | `tests/benchmarks` | Performance regression bounds, and a smoke run of the overhead benchmark |
@@ -98,7 +98,9 @@ touches the network.
 ## Live suites
 
 Each live suite is skipped unless its environment variables are set. Each one
-asserts that data actually arrived, not just that a call did not raise.
+checks the actual service response, not just that a call did not raise. The
+OpenTelemetry test checks successful OTLP export acknowledgments, not durable
+storage; Langfuse reads observations back through its API.
 
 | Suite | Environment variables |
 | --- | --- |
@@ -115,10 +117,29 @@ that a real provider behaves the same way.
 
 A local PostgreSQL and OpenTelemetry Collector, with Docker or Podman:
 
+Save this collector configuration as `otel.yaml`:
+
+```yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  debug: {}
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug]
+```
+
 ```bash
 docker run -d --name xai-postgres -e POSTGRES_PASSWORD=xai -e POSTGRES_DB=xai \
-    -p 55432:5432 postgres:18-alpine
-docker run -d --name xai-otel -p 4318:4318 otel/opentelemetry-collector:latest
+    -p 127.0.0.1:55432:5432 postgres:18-alpine
+docker run -d --name xai-otel -p 127.0.0.1:4318:4318 \
+    -v "$PWD/otel.yaml:/etc/otel.yaml:ro" \
+    otel/opentelemetry-collector:latest --config=/etc/otel.yaml
 
 export XAI_TEST_POSTGRES_DSN=postgresql://postgres:xai@localhost:55432/xai
 export XAI_TEST_OTEL_ENDPOINT=http://localhost:4318
@@ -128,8 +149,8 @@ uv run pytest -m "live or postgres"
 
 For Langfuse, run a self-hosted instance (see the
 [Langfuse self-hosting guide](https://langfuse.com/self-hosting)) and create a
-project key. Live suites create their own identifiers, or truncate their own
-table, so repeated runs stay independent.
+project key. Use disposable test services only: PostgreSQL tests truncate
+`agxai_records` in the configured database. Never point them at production.
 
 ## Live LLM evaluation
 

@@ -18,7 +18,7 @@
     {
       "id": 2,
       "prompt": "Customers of our loan app must see why they were declined, but never the internal credit score or the bureau evidence. Analysts must see everything. We already record decisions with agxai. Implement this and prove it with tests.",
-      "expected_output": "A PolicyProvider whose evaluate returns denied_fields {contributing_factors, supporting_evidence} for Audience.END_USER and nothing for other audiences, registered on the runtime, plus pytest tests that check every audience and search the serialized end-user explanation for the score.",
+      "expected_output": "A PolicyProvider whose evaluate returns denied_fields {contributing_factors, supporting_evidence} and explicitly sets withhold_related=False for Audience.END_USER to demonstrate reviewed partial disclosure, plus pytest tests that check every audience and search the serialized end-user explanation for the score.",
       "files": [],
       "assertions": [
         "A class subclassing PolicyProvider and implementing evaluate is added and registered with runtime.register(PolicyProvider, ...)",

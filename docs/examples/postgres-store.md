@@ -1,8 +1,8 @@
 # PostgreSQL store
 
 `agxai` keeps records in memory by default. To keep them in a database,
-subclass the `ProvenanceStore` base class. This example is a complete, tested
-store for PostgreSQL that you can copy into your application: one JSONB table,
+subclass the `ProvenanceStore` base class. This illustrative example is not a
+supported production adapter. Review and test it for your deployment: one JSONB table,
 keyed and indexed for tenant and run isolation, written with idempotent upserts. Source:
 [`examples/postgres_store.py`](https://github.com/smuniharish/agxai/blob/master/examples/postgres_store.py).
 

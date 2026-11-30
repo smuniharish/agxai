@@ -59,6 +59,7 @@ class AudienceScopedPolicy(PolicyProvider):
             allowed=True,
             audience=context.audience,
             denied_fields={"contributing_factors", "supporting_evidence"} if restricted else set(),
+            withhold_related=False,
             reason="Outcome and reasons only." if restricted else "Full disclosure.",
         )
 
@@ -96,7 +97,10 @@ async def record_underwriting_decision(runtime: XAIRuntime):
 
 async def main() -> None:
     use_llm = bool(os.getenv("OPENAI_API_KEY"))
-    runtime = XAIRuntime(config=XAIConfig(llm_explanation_enabled=use_llm), graph_id="underwriting")
+    runtime = XAIRuntime(
+        config=XAIConfig(llm_explanation_enabled=use_llm, operation_timeout_seconds=60),
+        graph_id="underwriting",
+    )
     run, decision = await record_underwriting_decision(runtime)
     engines: dict[str, ExplanationEngine] = {"structured": StructuredExplanationEngine()}
     policies = {"permissive": PermissivePolicy(), "audience-scoped": AudienceScopedPolicy()}

@@ -4,7 +4,7 @@ Three controls decide what is recorded and who may see it:
 
 | Control | Applies to | Default |
 | --- | --- | --- |
-| [Redaction](#redaction) | Captured state, metadata, and other supported values | Key-based |
+| [Redaction](#redaction) | Captured state, metadata, and other supported values | Deterministic credential patterns |
 | [Capture policy](#capture-policy) | Each event, before it is recorded, stored, or emitted | Records everything |
 | [Exposure policy](#exposure-policy) | Each explanation, per audience | Shows decision facts; notes that raw content and private memory are never included |
 
@@ -16,9 +16,16 @@ explanation.
 
 ## Redaction
 
-Free-form values (state values, `metadata`, interrupt payloads, resume answers,
-decision factor values, source and document metadata, and context metadata)
-pass through `sanitize_value` before a record is created. It does two things.
+Captured values and prebuilt semantic artifacts are validated and sanitized
+before dispatch. The caller's artifact is not modified. No caller-supplied
+flag bypasses this boundary.
+
+Direct dispatch through a runtime's plugin manager also checks that the
+artifact matches a run issued by that runtime and applies its configured
+redaction patterns. Use `runtime.record_artifact(..., run=run)` to add the
+artifact to the run as well as dispatch it. A standalone `PluginManager`
+sanitizes artifacts but cannot establish runtime ownership. These checks are
+not authentication: runtime owners and registered plugins are trusted code.
 
 **It redacts credential-named keys.** A mapping key is treated as a credential when any
 dot-separated part of it, after normalization (camelCase, `-`, and spaces become
@@ -34,7 +41,11 @@ names are `password`, `passwd`, `passphrase`, `secret`, `token`, `api_key`,
 - Not matched as credential names: `token_usage`, `max_tokens`, `author`, `oauth_provider`,
   `secretary`, `keyword`
 
-The value of a credential key is replaced with `"[not captured]"`.
+The value of a credential key is replaced with `"[not captured]"`. Obvious
+credential assignments, bearer/basic authorization, common key shapes and
+passwords in URLs are also redacted in strings. Textual authorization and
+cookie headers are withheld through the end of their line, because they may
+contain multiple credential-bearing fields.
 
 **It makes values JSON-safe.** Real output for a mixed input:
 
@@ -62,10 +73,11 @@ become mappings, redacted the same way. Non-finite floats become `"nan"` or
 `"inf"`, reference cycles are cut, and nesting deeper than 32 levels becomes
 `"[max depth exceeded]"`.
 
-Redaction catches *obvious* credentials by name. It cannot recognize a secret
-stored under an innocent key, a secret in free text, or personal data such as
-an email address. A prebuilt record passed to `record_artifact` is delivered as
-provided and is not re-redacted. Use the
+Unsupported objects and serialization failures produce type-only placeholders,
+not arbitrary object representations. `XAIConfig(redact_emails=True,
+redact_phone_numbers=True, redaction_patterns=(...))` enables additional
+best-effort patterns. These rules cannot recognize every credential, encoding,
+or personal identifier and are not comprehensive PII detection. Use the
 [capture mode](../../getting-started/configuration.md#state-capture) and a
 capture policy to keep unwanted data out of the records.
 
@@ -111,16 +123,59 @@ captured, and the error is handled according to the
 
 When an explanation is requested, the registered `PolicyProvider` evaluates
 `PolicyAction.EXPOSE` for the audience and returns a `PolicyDecision`. The
-explanation engines withhold a section (`reasons`, `contributing_factors`, or
-`supporting_evidence`) when:
+explanation engines withhold a field when:
 
 - `allowed` is `False`. Every section is withheld.
 - the section is in `denied_fields`.
 - `allowed_fields` is not empty and does not name the section, so the field
   works as an allowlist.
 
-Each withheld section adds a note to the explanation's `disclosure`, and the
-policy's `reason`, if set, is added too.
+Denials override allows across applicable policies. Supported field names are
+`summary`, `selected_action`, `decision_type`, `candidate_actions`, `reasons`,
+`contributing_factors`, `factor_values`, `supporting_evidence`,
+`evidence_descriptions`, `attribution`, `confidence`, `execution_status`,
+`context`, `audience`, `id`, `timestamp`, `metadata`, and `disclosure`.
+Required denied fields use placeholders: a redacted audience, zero UUID, or
+epoch timestamp. Schema version remains a fixed structural constant.
+When disclosure notes are allowed,
+the engines add safe notes and policy reasons. Default `private_memory`,
+`raw_content`, and `content_reference` restrictions cannot be overridden.
+Policy decisions must belong to the same application, tenant, graph, and run;
+the registered provider's action and audience must match the request.
+
+By default, when an applicable policy restricts any exposure field beyond the
+built-in raw-content and private-memory restrictions, the engine withholds the
+entire explanation. This prevents inference from other fields, metadata,
+context, policy reasons, or generated text. No LLM or custom explanation
+engine is called in this mode.
+
+### Whole-explanation withholding
+
+When `withhold_related=True` (the default) and any applicable policy denies a
+field, returns `allowed=False`, or uses an allowlist, AGXAI returns a generic
+explanation without decision or execution details. This avoids semantic
+inference through fields such as `risk=0.91` or evidence saying "review above
+0.8" when `selected_action` is restricted. It also avoids sending restricted
+input to LLMs and custom engines. Built-in denials of `private_memory`,
+`raw_content`, and `content_reference` alone do not trigger this mode.
+
+```python
+PolicyDecision(
+    context=context.execution.context,
+    policy_id="no-inference",
+    action=action,
+    allowed=True,
+    audience=context.audience,
+    denied_fields={"selected_action"},
+)
+```
+
+Setting `withhold_related=False` is an explicit opt-out that preserves
+individually authorized fields. That mode uses deterministic matching and
+bounded common-encoding checks, but cannot detect every paraphrase, arbitrary
+encoding, or inference from a separately authorized value. Use it only after
+reviewing all fields visible to that audience. See the
+[disclosure boundary](../../architecture/disclosure-policy.md) for its limits.
 
 The default `DefaultPolicyProvider` allows every section and records that raw
 content and private memory are never exposed. Real output for an end user:
@@ -134,13 +189,15 @@ content and private memory are never exposed. Real output for an end user:
   "reason": "Private memory and raw content are withheld by default.",
   "allowed_fields": [],
   "denied_fields": ["content_reference", "private_memory", "raw_content"],
+  "withhold_related": false,
   "metadata": {}
 }
 ```
 
-The built-in engines never read raw content or private memory, so these denied
-fields document that guarantee. To scope disclosure per audience, register your
-own subclass of `PolicyProvider`:
+The default provider opts out only for its built-in raw-content and
+private-memory denials, which do not add those values to explanations. To
+deliberately permit partial disclosure for other restrictions, set
+`withhold_related=False` in your own `PolicyProvider` and review each audience:
 
 ```python
 class CustomerSafePolicy(PolicyProvider):
@@ -155,6 +212,7 @@ class CustomerSafePolicy(PolicyProvider):
             allowed=True,
             audience=context.audience,
             denied_fields={"contributing_factors", "supporting_evidence"} if end_user else set(),
+            withhold_related=False,
             reason="Customers receive the outcome and reasons only." if end_user else None,
         )
 

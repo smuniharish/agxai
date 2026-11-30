@@ -1,14 +1,12 @@
 # Why agxai next to tracing tools
 
-LangSmith, Langfuse, and OpenTelemetry are **tracing** tools. `agxai`
+Langfuse and OpenTelemetry are **tracing** tools. `agxai`
 is an **explainability** layer. They answer different questions, and they work
 best together.
 
-![Tracing and explainability side by side](../assets/diagrams/langsmith-comparison.png)
-
 ## Different questions
 
-| | Tracing (LangSmith, Langfuse, OpenTelemetry) | agxai |
+| | Tracing (Langfuse, OpenTelemetry) | agxai |
 | --- | --- | --- |
 | Question | What ran, how long did it take, what did it cost? | Why was this decided, on what evidence, and who may see the explanation? |
 | Unit | Runs, spans, model calls, tokens | Evidence, decisions, provenance links, attributions, explanations |
@@ -34,12 +32,12 @@ and says so. See the [fraud review example](../examples/full-explanation.md).
 
 ## Using them together
 
-- **Keep your tracing.** LangChain's LangSmith tracing, Langfuse callbacks, and
+- **Keep your tracing.** Langfuse callbacks and
   OpenTelemetry instrumentation keep working unchanged on an instrumented
   graph.
 - **Forward explainability events** to the same backend with an adapter
-  ([LangSmith](langsmith.md), [Langfuse](langfuse.md),
-  [OpenTelemetry](opentelemetry.md)). Every event carries `xai.run_id`,
+  ([Langfuse](langfuse.md) or [OpenTelemetry](opentelemetry.md)).
+  Every event carries `xai.run_id`,
   `xai.trace_id`, and `xai.thread_id`, so both views of a call can be joined.
 - **Pass a `trace_id`** in the call's metadata to tie the explainability record
   to the request ID your tracing already uses.

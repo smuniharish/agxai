@@ -20,7 +20,7 @@ flowchart TB
     manager --> plugin["XAIPlugin<br/>abstract base class"]:::contract
 
     store --> storeImpl["InMemoryProvenanceStore (default)<br/>your subclass, e.g. PostgreSQL"]:::impl
-    observe --> observeImpl["NoOp · LangSmith<br/>Langfuse · OpenTelemetry"]:::impl
+    observe --> observeImpl["NoOp · OpenTelemetry<br/>Langfuse"]:::impl
     capture --> captureImpl["DefaultCapturePolicy"]:::impl
     policy --> policyImpl["DefaultPolicyProvider"]:::impl
     attribution --> attributionImpl["Hybrid · RuleBased<br/>Evidence"]:::impl

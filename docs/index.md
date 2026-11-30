@@ -32,22 +32,23 @@ basis of each decision as data and builds every explanation from those records.
 
     ---
 
-    Every statement traces back to recorded evidence or a decision factor. agxai
-    never records or invents a model's private reasoning.
+    Explanations use recorded evidence and decision factors; agxai does not
+    request or infer a model's private reasoning.
 
 -   :material-account-group-outline:{ .lg .middle } __One record, many audiences__
 
     ---
 
     A disclosure policy decides what developers, auditors, business owners and
-    end users see. Withheld sections are announced, never silently dropped.
+    end users see. Withheld sections are announced when disclosure notices are
+    permitted.
 
 -   :material-chart-timeline-variant:{ .lg .middle } __Beyond tracing__
 
     ---
 
     Tracing answers what ran and how long it took. agxai answers why, and sends
-    its events to LangSmith, Langfuse or OpenTelemetry next to your traces.
+    its events to Langfuse or OpenTelemetry next to your traces.
 
 -   :material-account-check-outline:{ .lg .middle } __Human-in-the-loop aware__
 
@@ -119,6 +120,7 @@ class HideScoresFromCustomers(PolicyProvider):
             allowed=True,
             audience=context.audience,
             denied_fields=hidden if context.audience == Audience.END_USER else set(),
+            withhold_related=False,
         )
 
 
@@ -252,7 +254,7 @@ charts, visit the [ClickPy dashboard](https://clickpy.clickhouse.com/dashboard/a
 
     ---
 
-    LangGraph, custom frameworks, LangSmith, Langfuse and OpenTelemetry.
+    LangGraph, custom frameworks, Langfuse and OpenTelemetry.
 
 -   :material-code-braces:{ .lg .middle } __[Examples](examples/index.md)__
 

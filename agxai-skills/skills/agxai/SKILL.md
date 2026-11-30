@@ -6,7 +6,7 @@ description: >-
   explaining decisions to developers, auditors, business users, or end users,
   provenance and attribution, audit trails, disclosure policies that withhold
   fields per audience, human-in-the-loop interrupts, and exporting records to
-  LangSmith, Langfuse, OpenTelemetry, or a database. Covers LangGraph and
+  Langfuse, OpenTelemetry, or a database. Covers LangGraph and
   LangChain apps and plain Python agents. Also use it when explanations are
   missing, leak data, or fail, or when runs are not recorded. Do not use it to
   build a new framework adapter or storage backend (use agxai-extend), to set
@@ -98,7 +98,7 @@ Copy this checklist and keep it current:
 | LangGraph graphs, sync nodes, prebuilt agents, middleware, trace IDs | [references/langgraph.md](references/langgraph.md) |
 | `interrupt`, `Command(resume=...)`, breakpoints, approvals | [references/human-in-the-loop.md](references/human-in-the-loop.md) |
 | Per-audience explanations, LLM-phrased explanations | [references/disclosure.md](references/disclosure.md) |
-| Plugins, LangSmith, Langfuse, OpenTelemetry | [references/exporting.md](references/exporting.md) |
+| Plugins, Langfuse, OpenTelemetry | [references/exporting.md](references/exporting.md) |
 | `FAIL_OPEN` / `FAIL_CLOSED` / `STRICT`, runs outside any graph | [references/failure-modes.md](references/failure-modes.md) |
 | Exact signatures, settings, records, enumerations | [references/API.md](references/API.md) |
 | An error, a missing run, or an unexpected explanation | [references/TROUBLESHOOTING.md](references/TROUBLESHOOTING.md) |

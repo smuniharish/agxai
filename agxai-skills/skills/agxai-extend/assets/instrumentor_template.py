@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from agxai import ExecutionStatus, FrameworkInstrumentor, ToolStatus
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping
+    from collections.abc import AsyncGenerator, Mapping
 
 # (1) Replace with your framework's agent class, for example
 # ``from your_framework import Agent``.
@@ -55,7 +55,7 @@ class AgentInstrumentor(FrameworkInstrumentor[Agent, InstrumentedAgent]):
         return InstrumentedAgent(target, self)
 
     @asynccontextmanager
-    async def step(self, name: str, **metadata: Any) -> AsyncIterator[None]:
+    async def step(self, name: str, **metadata: Any) -> AsyncGenerator[None, None]:
         """(3) Record one framework step as a node, with its timing and outcome."""
         started_at = datetime.now(UTC)
         try:

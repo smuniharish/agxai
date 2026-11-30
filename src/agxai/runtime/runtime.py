@@ -9,12 +9,16 @@ import logging
 import threading
 import weakref
 from collections import deque
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import UUID, uuid4
 
+from pydantic import BaseModel, JsonValue
+
 from agxai.attribution import HybridAttribution
 from agxai.config import XAIConfig
+from agxai.core._operations import operation_is_active, operation_scope, wait_for_shared_future
 from agxai.core.contracts import (
     AttributionEngine,
     CapturePolicy,
@@ -54,6 +58,7 @@ from agxai.core.models import (
     NodeExecution,
     NodeExecutionEvent,
     PolicyAction,
+    PolicyDecision,
     ProvenanceLink,
     RetrievalExecution,
     RetrievalExecutionEvent,
@@ -67,7 +72,13 @@ from agxai.core.models import (
     ToolStatus,
     utc_now,
 )
-from agxai.explanation import StructuredExplanationEngine
+from agxai.explanation import LLMExplanationEngine, StructuredExplanationEngine
+from agxai.explanation.engines import (
+    _enforce_custom_output,
+    _filtered_engine_context,
+    _has_related_restriction,
+    _validate_context,
+)
 from agxai.observability import NoOpObservability
 from agxai.plugins import PluginManager, SemanticArtifact, XAIPlugin
 from agxai.policy import (
@@ -76,6 +87,7 @@ from agxai.policy import (
     DefaultPolicyProvider,
     is_sensitive_key,
     sanitize_mapping,
+    sanitize_model,
     sanitize_value,
 )
 from agxai.storage import InMemoryProvenanceStore
@@ -91,6 +103,7 @@ if TYPE_CHECKING:
     from agxai.integrations.langgraph import InstrumentedGraph
 
 T = TypeVar("T")
+ArtifactT = TypeVar("ArtifactT", bound=SemanticArtifact)
 logger = logging.getLogger(__name__)
 
 RUN_ID_METADATA_KEY = "agxai_run_id"
@@ -112,7 +125,7 @@ class XAIInstrumentationError(RuntimeError):
     """
 
 
-@dataclass(slots=True, eq=False)
+@dataclass(slots=True, weakref_slot=True, eq=False)
 class Run:
     """Handle on one execution: its live `Execution` record and its semantic artifacts.
 
@@ -234,19 +247,21 @@ class _Slots:
     """A counting semaphore shared by every thread and event loop of one runtime.
 
     Waiters queue in FIFO order and are woken on their own loop as soon as a
-    slot is released, so no waiter polls. A slot granted to a waiter that has
-    already given up (timed out or cancelled) is passed on to the next one.
+    slot is released. Pending grants on stopped loops are reclaimed by active
+    waiters, and grants to cancelled waiters are passed to the next waiter.
     """
 
-    __slots__ = ("_free", "_lock", "_waiters")
+    __slots__ = ("_free", "_grants", "_lock", "_waiters")
 
     def __init__(self, size: int) -> None:
         self._free = size
         self._lock = threading.Lock()
         self._waiters: deque[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = deque()
+        self._grants: dict[asyncio.Future[None], asyncio.AbstractEventLoop] = {}
 
     async def acquire(self) -> None:
         loop = asyncio.get_running_loop()
+        self._reclaim_stopped()
         with self._lock:
             if self._free and not self._waiters:
                 self._free -= 1
@@ -254,37 +269,71 @@ class _Slots:
             waiter: asyncio.Future[None] = loop.create_future()
             self._waiters.append((loop, waiter))
         try:
+            while not waiter.done():
+                await asyncio.wait({waiter}, timeout=0.1)
+                self._reclaim_stopped()
             await waiter
+            with self._lock:
+                if self._grants.pop(waiter, None) is None:
+                    raise asyncio.CancelledError
         except BaseException:
             with self._lock:
-                granted = waiter.done() and not waiter.cancelled()
+                granted = self._grants.pop(waiter, None) is not None
                 if not granted:
                     with contextlib.suppress(ValueError):  # already handed a slot
                         self._waiters.remove((loop, waiter))
+            waiter.cancel()
             if granted:
                 self.release()
             raise
+
+    def _reclaim_stopped(self) -> None:
+        with self._lock:
+            stopped = [
+                (waiter, loop) for waiter, loop in self._grants.items() if not loop.is_running()
+            ]
+            for waiter, _ in stopped:
+                del self._grants[waiter]
+        for waiter, loop in stopped:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(waiter.cancel)
+            self.release()
 
     def release(self) -> None:
         with self._lock:
             while self._waiters:
                 loop, waiter = self._waiters.popleft()
                 try:
+                    if not loop.is_running():
+                        loop.call_soon_threadsafe(waiter.cancel)
+                        continue
+                    self._grants[waiter] = loop
                     loop.call_soon_threadsafe(self._grant, waiter)
                 except RuntimeError:  # the waiter's loop is closed
+                    self._grants.pop(waiter, None)
                     continue
                 return
             self._free += 1
 
     def _grant(self, waiter: asyncio.Future[None]) -> None:
-        if waiter.done():
+        with self._lock:
+            if waiter not in self._grants:
+                return
+            done = waiter.done()
+            if done:
+                del self._grants[waiter]
+            else:
+                waiter.set_result(None)
+        if done:
             self.release()
-        else:
-            waiter.set_result(None)
 
 
 def _optional_string(value: Any) -> str | None:
     return None if value is None else str(value)
+
+
+def _scope(context: ExecutionContext) -> tuple[str, str, str, UUID]:
+    return (context.application_id, context.tenant_id, context.graph_id, context.run_id)
 
 
 def _json_mapping(value: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -390,10 +439,20 @@ class XAIRuntime:
         self.tenant_id = tenant_id
         self.graph_id = graph_id
         self.custom_state_capture = custom_state_capture
-        self.plugins = PluginManager(plugins)
+        self.plugins = PluginManager(
+            plugins, _prepare=self._prepare_plugin_artifact, _admit=self._admit_plugin_operation
+        )
         self._slots = _Slots(self.config.max_concurrency)
         self._errors: deque[Exception] = deque(maxlen=100)
         self._closed = False
+        self._lifecycle_lock = threading.Lock()
+        self._active_operations = 0
+        self._drained: Future[None] | None = None
+        self._close_result: Future[None] | None = None
+        self._run_lock = threading.Lock()
+        self._run_scopes: weakref.WeakKeyDictionary[Run, tuple[str, str, str, UUID]] = (
+            weakref.WeakKeyDictionary()
+        )
 
     @property
     def errors(self) -> tuple[Exception, ...]:
@@ -415,6 +474,7 @@ class XAIRuntime:
         Raises:
             TypeError: If ``provider`` is not an instance of a ``capability`` subclass.
         """
+        self._ensure_open()
         return self.registry.register(capability, provider)
 
     def instrument[Input, Output](
@@ -431,6 +491,7 @@ class XAIRuntime:
         Requires ``agxai[langgraph]``. For other frameworks, subclass
         `FrameworkInstrumentor` and invoke your instrumentor explicitly.
         """
+        self._ensure_open()
         try:
             from agxai.integrations.langgraph import LangGraphInstrumentor
         except ModuleNotFoundError as error:
@@ -453,7 +514,7 @@ class XAIRuntime:
         management remains explicit: start the run before activation and finish
         it after the wrapped work completes.
         """
-        self._ensure_open()
+        self._require_run(run)
         tokens = self._enter(run)
         try:
             yield run
@@ -532,7 +593,7 @@ class XAIRuntime:
             thread_id=_optional_string(configurable.get("thread_id")),
             trace_id=_optional_string(metadata.get("trace_id")),
             checkpoint_id=_optional_string(configurable.get("checkpoint_id")),
-            metadata=sanitize_mapping(
+            metadata=self._sanitize_mapping(
                 {
                     key: value
                     for key, value in metadata.items()
@@ -568,6 +629,8 @@ class XAIRuntime:
             continuation_of=None if continuation_of == context.run_id else continuation_of,
         )
         run = Run(execution)
+        with self._run_lock:
+            self._run_scopes[run] = _scope(context)
         collector = _run_collector.get()
         if collector is not None and collector[0] is self:
             collector[1].append(run)
@@ -607,6 +670,7 @@ class XAIRuntime:
                 the run becomes ``INTERRUPTED`` and one ``INTERRUPT`` interaction
                 lists them as ``pending_nodes`` in its metadata.
         """
+        self._require_run(run)
         if error is None and not cancelled and (interrupts or pending_nodes):
             if interrupts:
                 for item in interrupts:
@@ -636,11 +700,13 @@ class XAIRuntime:
             run.execution.status = (
                 ExecutionStatus.CANCELLED if cancelled else ExecutionStatus.FAILED
             )
+            message = self._sanitize_value(error) if error else ""
+            if not isinstance(message, str):
+                raise ValueError("exception message could not be sanitized")
             exception = ExceptionEvent(
                 context=run.execution.context,
                 exception_type=type(error).__name__ if error else "CancelledError",
-                message=(str(error) if error else "")
-                or ("execution cancelled" if cancelled else "execution failed"),
+                message=message or ("execution cancelled" if cancelled else "execution failed"),
             )
             run.execution.exceptions.append(exception)
             event = ExecutionFailedEvent(
@@ -676,7 +742,7 @@ class XAIRuntime:
             response_reference=response_reference,
             metadata=_json_mapping(metadata),
         )
-        await self._record(
+        interaction = await self._record(
             target,
             target.execution.human_interactions,
             interaction,
@@ -748,7 +814,7 @@ class XAIRuntime:
             capture_mode=mode,
             metadata=_json_mapping(metadata),
         )
-        await self._record(
+        transition = await self._record(
             target,
             target.execution.state_transitions,
             transition,
@@ -787,7 +853,7 @@ class XAIRuntime:
             attempt=attempt,
             metadata=_json_mapping(metadata),
         )
-        await self._record(
+        node = await self._record(
             target,
             target.execution.nodes,
             node,
@@ -844,8 +910,7 @@ class XAIRuntime:
             quality=quality,
             metadata=_json_mapping(metadata),
         )
-        await self._semantic(target, artifact)
-        return artifact
+        return await self._semantic(target, artifact)
 
     async def record_decision(
         self,
@@ -899,8 +964,7 @@ class XAIRuntime:
             uncertainty=uncertainty,
             metadata=_json_mapping(metadata),
         )
-        await self._semantic(target, artifact)
-        return artifact
+        return await self._semantic(target, artifact)
 
     async def record_tool(
         self,
@@ -928,7 +992,7 @@ class XAIRuntime:
             latency_ms=latency_ms,
             metadata=_json_mapping(metadata),
         )
-        await self._record(
+        tool = await self._record(
             target,
             target.execution.tools,
             tool,
@@ -963,7 +1027,7 @@ class XAIRuntime:
             reranker=reranker,
             metadata=_json_mapping(metadata),
         )
-        await self._record(
+        retrieval = await self._record(
             target,
             target.execution.retrievals,
             retrieval,
@@ -1010,7 +1074,7 @@ class XAIRuntime:
             restored=restored,
             metadata=_json_mapping(metadata),
         )
-        await self._record(
+        checkpoint = await self._record(
             target,
             target.execution.checkpoints,
             checkpoint,
@@ -1044,8 +1108,8 @@ class XAIRuntime:
             private=private,
             metadata=_json_mapping(metadata),
         )
+        artifact = await self._semantic(target, artifact)
         target.execution.memory.append(artifact)
-        await self._semantic(target, artifact)
         await self._persist_if_finished(target)
         return artifact
 
@@ -1082,25 +1146,21 @@ class XAIRuntime:
             context=target.execution.context,
             metadata=_json_mapping(metadata),
         )
+        link = self._sanitize_model(link)
         await self._write(link)
         return link
 
     async def record_artifact(
         self, artifact: SemanticArtifact, *, run: Run | None = None
     ) -> SemanticArtifact:
-        """Record a semantic artifact built elsewhere and deliver it to plugins.
-
-        The artifact is delivered as built: unlike the values passed to the
-        ``record_*`` methods, it is not redacted again.
+        """Validate and sanitize a copy of an externally built semantic artifact.
 
         Raises:
-            ValueError: If the artifact belongs to a different run.
+            TypeError: If the artifact is not a supported semantic model.
+            ValueError: If the artifact is invalid or belongs to a different run.
         """
         target = self._require_run(run)
-        if artifact.context.run_id != target.execution.context.run_id:
-            raise ValueError("artifact context does not match the active execution")
-        await self._semantic(target, artifact)
-        return artifact
+        return await self._semantic(target, artifact)
 
     async def attribute(self, context: ExplanationContext) -> AttributionResult:
         """Run the registered `AttributionEngine` on ``context``.
@@ -1110,6 +1170,7 @@ class XAIRuntime:
         Raises:
             XAIInstrumentationError: If the engine fails.
         """
+        self._ensure_open()
         engine = self.registry.require(AttributionEngine)
         result = await self._run_operation(lambda: engine.attribute(context))
         if result is None:
@@ -1130,21 +1191,54 @@ class XAIRuntime:
                 mode, because an unfiltered or partial explanation is never
                 returned.
         """
+        self._ensure_open()
         engine = self.registry.require(ExplanationEngine)
         if engine.requires_llm and not self.config.llm_explanation_enabled:
             raise XAIInstrumentationError(
                 "LLM explanation engine is registered but disabled in XAIConfig"
             )
+        _validate_context(context)
         policy = self.registry.require(PolicyProvider)
         decision = await self._run_operation(lambda: policy.evaluate(context, PolicyAction.EXPOSE))
         if decision is None:
             raise XAIInstrumentationError(
                 "exposure policy evaluation failed; see XAIRuntime.errors"
             )
+        if (
+            decision.action is not PolicyAction.EXPOSE
+            or _scope(decision.context) != _scope(context.execution.context)
+            or (decision.audience is not None and decision.audience != context.audience)
+        ):
+            raise XAIInstrumentationError("exposure policy returned a mismatched decision")
         prepared = context.model_copy(update={"policies": [*context.policies, decision]})
-        if prepared.attribution is None:
+        if prepared.attribution is None and not _has_related_restriction(prepared):
             prepared = prepared.model_copy(update={"attribution": await self.attribute(prepared)})
-        explanation = await self._run_operation(lambda: engine.explain(prepared))
+        _validate_context(prepared)
+        sanitized = self._sanitize_model(prepared)
+        # Redaction patterns must not alter policy field names and weaken authorization.
+        sanitized_policies = [
+            clean.model_copy(
+                update={
+                    "allowed_fields": original.allowed_fields.copy(),
+                    "denied_fields": original.denied_fields.copy(),
+                }
+            )
+            for original, clean in zip(prepared.policies, sanitized.policies, strict=True)
+        ]
+        prepared = sanitized.model_copy(update={"policies": sanitized_policies})
+        _validate_context(prepared)
+
+        async def render() -> Explanation:
+            if type(engine) in (StructuredExplanationEngine, LLMExplanationEngine):
+                return await engine.explain(prepared)
+            approved = await StructuredExplanationEngine().explain(prepared)
+            if _has_related_restriction(prepared):
+                return approved
+            filtered = _filtered_engine_context(prepared, approved)
+            result = await engine.explain(filtered)
+            return _enforce_custom_output(result, approved)
+
+        explanation = await self._run_operation(render)
         if explanation is None:
             raise XAIInstrumentationError("explanation failed; see XAIRuntime.errors")
         return explanation
@@ -1173,7 +1267,7 @@ class XAIRuntime:
             ValueError: If ``decision`` belongs to a different run.
         """
         target = self._require_run(run)
-        if decision.context.run_id != target.run_id:
+        if _scope(decision.context) != _scope(target.execution.context):
             raise ValueError("decision does not belong to the given run")
         referenced = set(decision.evidence_ids)
         for factor in decision.factors:
@@ -1189,37 +1283,113 @@ class XAIRuntime:
         )
 
     async def flush(self) -> None:
-        """Flush the observability provider and every plugin.
+        """Flush the observability provider and every plugin as one in-flight operation.
 
         Call this at natural checkpoints when a provider buffers events.
         """
-        await self._call_optional(ObservabilityProvider, "flush")
-        await self._run_operation(self.plugins.flush)
+        await self._run_operation(self._flush_components)
+
+    async def _flush_components(self) -> None:
+        observer = self.registry.get(ObservabilityProvider)
+        errors: list[Exception] = []
+        if observer is not None:
+            try:
+                await observer.flush()
+            except Exception as error:
+                errors.append(error)
+        try:
+            await self.plugins.flush()
+        except Exception as error:
+            errors.append(error)
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            raise ExceptionGroup("multiple components failed to flush", errors)
 
     async def close(self) -> None:
         """Flush, then close the store, the observability provider, and every plugin.
 
-        Idempotent. Every step is attempted even if an earlier one fails; in
-        ``FAIL_CLOSED``/``STRICT`` mode the first failure is raised afterwards.
+        New operations are rejected once shutdown begins. In-flight provider
+        calls finish before cleanup; concurrent close callers share the same
+        result. Cancellation is propagated after cleanup completes.
         """
-        if self._closed:
+        if operation_is_active(self):
+            raise RuntimeError("cannot close a runtime from its active instrumentation operation")
+        with self._lifecycle_lock:
+            result = self._close_result
+            owner = result is None
+            if owner:
+                self._closed = True
+                self.plugins._seal()
+                result = Future()
+                drained = Future()
+                self._close_result = result
+                self._drained = drained
+                if self._active_operations == 0:
+                    drained.set_result(None)
+            elif result.done():
+                return
+        assert result is not None
+        if not owner:
+            await wait_for_shared_future(result)
             return
-        self._closed = True
+        drained = self._drained
+        assert drained is not None
+        task = asyncio.create_task(self._finish_close(result, drained))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not task.cancelled() and (error := task.exception()) is not None:
+                logger.error(
+                    "Runtime cleanup failed while shutdown was cancelled: %s",
+                    type(error).__name__,
+                )
+            raise
+
+    async def _finish_close(self, result: Future[None], drained: Future[None]) -> None:
+        try:
+            await asyncio.wrap_future(drained)
+            await self._close_components()
+        except BaseException as error:
+            result.set_exception(error)
+            raise
+        else:
+            result.set_result(None)
+
+    async def _close_components(self) -> None:
         steps: tuple[Callable[[], Awaitable[object]], ...] = (
-            lambda: self._call_optional(ObservabilityProvider, "flush"),
-            lambda: self._run_operation(self.plugins.flush),
-            lambda: self._call_optional(ProvenanceStore, "close"),
-            lambda: self._call_optional(ObservabilityProvider, "close"),
-            lambda: self._run_operation(self.plugins.close),
+            lambda: self._call_optional(ObservabilityProvider, "flush", lifecycle=True),
+            lambda: self._run_operation(self.plugins.flush, lifecycle=True),
+            lambda: self._call_optional(ProvenanceStore, "close", lifecycle=True),
+            lambda: self._call_optional(ObservabilityProvider, "close", lifecycle=True),
+            lambda: self._run_operation(self.plugins.close, lifecycle=True),
         )
-        first_failure: XAIInstrumentationError | None = None
+        failures: list[XAIInstrumentationError] = []
+        cancelled: asyncio.CancelledError | None = None
         for step in steps:
             try:
                 await step()
             except XAIInstrumentationError as error:
-                first_failure = first_failure or error
-        if first_failure is not None:
-            raise first_failure
+                failures.append(error)
+            except asyncio.CancelledError as error:
+                cancelled = cancelled or error
+        if cancelled is not None:
+            if failures:
+                logger.error("Runtime cleanup also failed during cancellation")
+            raise cancelled
+        if len(failures) == 1:
+            raise failures[0]
+        if failures:
+            raise XAIInstrumentationError(
+                f"multiple lifecycle operations failed; first: {failures[0]}"
+            ) from ExceptionGroup("lifecycle operations failed", failures)
 
     def run_sync[Result](self, coroutine: Coroutine[Any, Any, Result]) -> Result:
         """Run ``coroutine`` to completion from synchronous code.
@@ -1249,17 +1419,23 @@ class XAIRuntime:
             return None
 
     async def _event(self, event: CanonicalEvent) -> None:
+        event = self._sanitize_model(event)
         if await self._captured(event):
             await self._publish(event)
 
-    async def _record(self, run: Run, records: list[Any], item: Any, event: CanonicalEvent) -> None:
+    async def _record[RecordT: BaseModel](
+        self, run: Run, records: list[Any], item: RecordT, event: CanonicalEvent
+    ) -> RecordT:
+        item = self._sanitize_model(item)
+        event = self._sanitize_model(event)
         # A record the capture policy drops is kept nowhere, not even in the
         # Execution, so it cannot reach the store through the final snapshot.
         if not await self._captured(event):
-            return
+            return item
         records.append(item)
         await self._publish(event)
         await self._persist_if_finished(run)
+        return item
 
     async def _captured(self, event: CanonicalEvent) -> bool:
         capture = self.registry.get(CapturePolicy)
@@ -1278,21 +1454,80 @@ class XAIRuntime:
             await self._run_operation(lambda: observer.emit(event))
 
     async def _write(self, item: Execution | ProvenanceLink | CanonicalEvent) -> None:
+        item = self._sanitize_model(item)
         store = self.registry.get(ProvenanceStore)
         if store is not None:
             await self._run_operation(lambda: store.write(item))
-        elif (
-            self.config.failure_mode is FailureMode.STRICT
-            and self.registry.get(ObservabilityProvider) is None
-        ):
-            raise XAIInstrumentationError("strict mode requires a provenance or observability sink")
+        elif self.config.failure_mode is FailureMode.STRICT:
+            observer = self.registry.get(ObservabilityProvider)
+            if (
+                isinstance(item, Execution | ProvenanceLink)
+                or observer is None
+                or isinstance(observer, NoOpObservability)
+            ):
+                raise XAIInstrumentationError("strict mode requires a provenance store")
 
-    async def _semantic(self, run: Run, artifact: SemanticArtifact) -> None:
+    async def _semantic(self, run: Run, artifact: ArtifactT) -> ArtifactT:
+        self._require_run(run)
+        if type(artifact) not in (
+            Evidence,
+            Decision,
+            AttributionResult,
+            Explanation,
+            PolicyDecision,
+            MemoryReference,
+        ):
+            raise TypeError("artifact must be a supported semantic model")
+        if not isinstance(artifact.context, ExecutionContext) or _scope(artifact.context) != _scope(
+            run.execution.context
+        ):
+            raise ValueError("artifact context does not match the active execution")
+        artifact = self._sanitize_model(artifact)
+        if _scope(artifact.context) != _scope(run.execution.context):
+            raise ValueError("artifact context contains an unsafe identifier")
         if not self.plugins.plugins and self.config.failure_mode is FailureMode.STRICT:
             raise XAIInstrumentationError("strict mode requires a plugin for semantic artifacts")
         run.artifacts.append(artifact)
         if self.plugins.plugins:
             await self._run_operation(lambda: self.plugins.record(artifact))
+        return artifact
+
+    def _sanitize_value(self, value: object) -> JsonValue:
+        return sanitize_value(
+            value,
+            redact_emails=self.config.redact_emails,
+            redact_phone_numbers=self.config.redact_phone_numbers,
+            patterns=self.config.redaction_patterns,
+        )
+
+    def _sanitize_mapping(self, value: Mapping[Any, object]) -> dict[str, JsonValue]:
+        return sanitize_mapping(
+            value,
+            redact_emails=self.config.redact_emails,
+            redact_phone_numbers=self.config.redact_phone_numbers,
+            patterns=self.config.redaction_patterns,
+        )
+
+    def _sanitize_model[ModelT: BaseModel](self, model: ModelT) -> ModelT:
+        return sanitize_model(
+            model,
+            redact_emails=self.config.redact_emails,
+            redact_phone_numbers=self.config.redact_phone_numbers,
+            patterns=self.config.redaction_patterns,
+        )
+
+    def _admit_plugin_operation(self) -> None:
+        with self._lifecycle_lock:
+            if self._closed and not operation_is_active(self):
+                raise RuntimeError("runtime is closed")
+
+    def _prepare_plugin_artifact(self, artifact: SemanticArtifact) -> SemanticArtifact:
+        self._admit_plugin_operation()
+        sanitized = self._sanitize_model(artifact)
+        with self._run_lock:
+            if _scope(sanitized.context) not in self._run_scopes.values():
+                raise ValueError("artifact context is not owned by this runtime")
+        return sanitized
 
     async def _persist_if_finished(self, run: Run) -> None:
         # Records added after `finish_run` (e.g. an approval made outside the graph)
@@ -1300,19 +1535,29 @@ class XAIRuntime:
         if run.execution.ended_at is not None:
             await self._write(run.execution)
 
-    async def _call_optional(self, capability: type[Any], method: str) -> None:
+    async def _call_optional(
+        self, capability: type[Any], method: str, *, lifecycle: bool = False
+    ) -> None:
         provider = self.registry.get(capability)
         if provider is not None:
-            await self._run_operation(lambda: getattr(provider, method)())
+            await self._run_operation(lambda: getattr(provider, method)(), lifecycle=lifecycle)
 
-    async def _run_operation(self, operation: Callable[[], Awaitable[T]]) -> T | None:
+    async def _run_operation(
+        self, operation: Callable[[], Awaitable[T]], *, lifecycle: bool = False
+    ) -> T | None:
+        if not lifecycle:
+            with self._lifecycle_lock:
+                if self._closed:
+                    raise RuntimeError("runtime is closed")
+                self._active_operations += 1
         deadline = asyncio.get_running_loop().time() + self.config.operation_timeout_seconds
         acquired = False
         try:
-            async with asyncio.timeout_at(deadline):
-                await self._slots.acquire()
-                acquired = True
-                return await operation()
+            with operation_scope(self):
+                async with asyncio.timeout_at(deadline):
+                    await self._slots.acquire()
+                    acquired = True
+                    return await operation()
         except Exception as error:
             if isinstance(error, TimeoutError) and not acquired:
                 error = TimeoutError("timed out waiting for an instrumentation slot")
@@ -1321,24 +1566,38 @@ class XAIRuntime:
         finally:
             if acquired:
                 self._slots.release()
+            if not lifecycle:
+                with self._lifecycle_lock:
+                    self._active_operations -= 1
+                    if self._active_operations == 0 and self._drained is not None:
+                        self._drained.set_result(None)
 
     def _handle_failure(self, error: Exception) -> None:
         self._errors.append(error)
+        sanitized = self._sanitize_value(error)
+        message = sanitized if isinstance(sanitized, str) else "[details withheld]"
         if self.config.failure_mode is FailureMode.FAIL_OPEN:
-            # Fail-open swallows the error, so the log is the only signal outside `errors`.
             logger.warning(
                 "agxai instrumentation operation failed; continuing (fail-open): %s: %s",
                 type(error).__name__,
-                error,
-                exc_info=error,
+                message,
             )
             return
         raise XAIInstrumentationError(
-            f"instrumentation operation failed: {type(error).__name__}: {error}"
+            f"instrumentation operation failed: {type(error).__name__}: {message}"
         ) from error
 
     def _resolve_run(self, run: Run | None) -> Run | None:
-        return run or self.current_run
+        self._ensure_open()
+        target = run or self.current_run
+        if target is not None:
+            with self._run_lock:
+                scope = self._run_scopes.get(target)
+            if scope is None:
+                raise ValueError("run is not owned by this runtime")
+            if _scope(target.execution.context) != scope:
+                raise ValueError("run execution context has changed")
+        return target
 
     def _require_run(self, run: Run | None) -> Run:
         target = self._resolve_run(run)
@@ -1347,5 +1606,6 @@ class XAIRuntime:
         return target
 
     def _ensure_open(self) -> None:
-        if self._closed:
-            raise RuntimeError("runtime is closed")
+        with self._lifecycle_lock:
+            if self._closed:
+                raise RuntimeError("runtime is closed")

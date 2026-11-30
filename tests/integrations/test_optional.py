@@ -37,13 +37,13 @@ async def main():
     await runtime.finish_run(run)
     explanation = await runtime.explain_decision(decision, run=run)
     assert explanation.supporting_evidence
-    await runtime.close()
     try:
         runtime.instrument(object())
     except ImportError as error:
         assert 'pip install "agxai[langgraph]"' in str(error)
     else:
         raise AssertionError('missing extra must raise')
+    await runtime.close()
 asyncio.run(main())
 assert not any(name.partition('.')[0] in {'langgraph', 'langchain_core'} for name in sys.modules)
 """

@@ -44,6 +44,7 @@ class CustomerSafePolicy(PolicyProvider):
             allowed=True,
             audience=context.audience,
             denied_fields={"contributing_factors", "supporting_evidence"} if end_user else set(),
+            withhold_related=False,
             reason="Customers receive the outcome and reasons only." if end_user else None,
         )
 

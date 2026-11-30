@@ -8,7 +8,6 @@ extra.
 | --- | --- | --- | --- |
 | [LangGraph / LangChain](langgraph.md) | Built-in automatic capture | `langgraph` | `LangGraphInstrumentor`, `XAIRuntime.instrument` |
 | [Custom frameworks](custom-frameworks.md) | Developer-written Agno, CrewAI, or other adapters | None in agxai; install your framework separately | `FrameworkInstrumentor` ABC |
-| [LangSmith](langsmith.md) | Canonical events as a LangSmith trace | `langsmith` | `LangSmithObservability` |
 | [Langfuse](langfuse.md) | Canonical events as Langfuse observations | `langfuse` | `LangfuseObservability` |
 | [OpenTelemetry](opentelemetry.md) | Canonical events as spans, for any OTLP backend | `otel` | `OpenTelemetryObservability` |
 
@@ -23,5 +22,5 @@ even if delivery is retried. Every backend receives the same `xai.*`
 correlation attributes, so records can be joined across systems.
 
 New to tracing tools? Start with
-[LangSmith and agxai](why-agxai.md), which explains
+[Tracing and agxai](why-agxai.md), which explains
 how tracing and explainability complement each other.

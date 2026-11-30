@@ -54,7 +54,8 @@ with the same semantics.
   and ID.
 
 It keeps records until `delete_run` removes them or the process exits, which
-suits development, tests, and explaining runs within the same process.
+suits development, tests, and explaining runs within the same process. It is
+not durable storage.
 
 ## Using a database
 
@@ -65,9 +66,10 @@ an instance:
 runtime.register(ProvenanceStore, MyDatabaseStore(...))
 ```
 
-The [PostgreSQL store example](../examples/postgres-store.md) is a complete,
-tested implementation to start from. It provides tenant and run isolation and
-idempotent upserts, and inherits `lineage`.
+The [PostgreSQL store example](../examples/postgres-store.md) is an illustrative,
+not officially supported production adapter. It provides tenant and run
+isolation and idempotent upserts, and inherits `lineage`; deployments must
+validate transactions, retention, retries, operations, and durability.
 Records other than executions, events, and provenance links, such as evidence
 and decisions, are delivered to [plugins](plugins.md), so a database-backed
 deployment usually adds a plugin that writes them to the same database.

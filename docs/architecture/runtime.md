@@ -85,6 +85,9 @@ policy, attribution, explanation, plugin delivery) is one *operation*.
 - Each operation has one budget of `operation_timeout_seconds`. Waiting for a
   slot and running the operation both count against it, so a saturated or slow
   backend surfaces as a `TimeoutError` instead of a stalled graph.
+- Cancel operations before stopping their event loops. Active waiters
+  periodically reclaim grants that were scheduled but not acquired on a
+  stopped loop; a later acquisition also performs this recovery.
 - Event sequence numbers give concurrently recorded events a total order
   within a run.
 
@@ -112,7 +115,14 @@ swallowed. The run is recorded as cancelled, and the cancellation propagates.
 ## Closing
 
 `await runtime.close()` flushes the observability provider and plugins, then closes
-the store, the observability provider, and the plugins. Every step is attempted
-even if an earlier one fails. In `FAIL_CLOSED` and `STRICT` the first failure is
-raised afterwards. Closing is idempotent. A closed runtime refuses to start new
-runs.
+the store, the observability provider, and the plugins. Shutdown rejects new
+runtime operations, direct plugin dispatch and flush, and plugin registrations,
+waits for admitted provider calls to finish, and shares one cleanup among
+concurrent callers, including callers on different event loops. A higher-level
+recording call that has not yet started its next provider call may fail once
+shutdown starts; coordinate graph
+completion before closing when complete records are required. Every cleanup step
+is attempted after ordinary failures; multiple failures are chained together in
+`FAIL_CLOSED`/`STRICT`. Cancellation propagates after cleanup. Closing is
+idempotent. Blocking SDK calls already running in worker threads cannot be
+forcibly stopped by an asyncio timeout.

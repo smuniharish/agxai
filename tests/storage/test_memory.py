@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -10,6 +11,7 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 from agxai import Execution, ExecutionStatus, ProvenanceLink
 from agxai.core import ExecutionStartedEvent
 from agxai.storage import InMemoryProvenanceStore, StoreFilter
+from agxai.storage import memory as memory_module
 from agxai.testing import ProvenanceStoreContract
 from tests.helpers import context, execution
 
@@ -200,6 +202,29 @@ async def test_closed_store_rejects_operations_and_unknown_queries() -> None:
         await store.parents("x", context=context())
     with pytest.raises(RuntimeError, match="closed"):
         await store.lineage("x", context=context())
+
+
+async def test_write_started_before_close_cannot_commit_after_close(monkeypatch) -> None:
+    store = InMemoryProvenanceStore()
+    entered, release = threading.Event(), threading.Event()
+    original = memory_module._Record.of
+
+    def delayed(cls, item):
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError("test did not release the write")
+        return original(item)
+
+    monkeypatch.setattr(memory_module._Record, "of", classmethod(delayed))
+    task = asyncio.create_task(asyncio.to_thread(lambda: asyncio.run(store.write(execution()))))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        await store.close()
+    finally:
+        release.set()
+
+    with pytest.raises(RuntimeError, match="closed"):
+        await task
 
 
 @pytest.mark.parametrize(

@@ -12,8 +12,10 @@ protects by default and what a deployment must still decide.
   document metadata. See [Redaction](guide/concepts/policies.md#redaction).
 - **Minimal capture.** State capture records only changed keys by default, and
   tool payloads, documents, and memory are referenced, never copied.
-- **No model reasoning.** Chain-of-thought is never requested, captured, or
-  inferred.
+- **No model reasoning requested.** Built-in explanations do not request or
+  infer chain-of-thought. Applications must not put private reasoning into
+  captured state or other supplied values; the redactor cannot reliably
+  identify arbitrary reasoning text.
 - **Tenant isolation.** Every record carries application, tenant, and run IDs,
   and store queries are scoped by them.
 - **Policy-filtered explanations.** Every explanation passes the exposure
@@ -28,7 +30,7 @@ protects by default and what a deployment must still decide.
 
 | Area | What to do |
 | --- | --- |
-| Personal data | Redaction works on key names, not values. Use `SELECTIVE` or `CUSTOM` capture, or a [capture policy](guide/concepts/policies.md#capture-policy), to keep personal data out of records. |
+| Personal data | Deterministic patterns are best-effort, not complete PII detection. Enable optional email/phone patterns as needed and use `SELECTIVE`, `CUSTOM`, or a [capture policy](guide/concepts/policies.md#capture-policy) to minimize records. |
 | Audience | Authenticate the caller before choosing the `audience` of an explanation. Policies trust the audience they are given. |
 | Policies | Test every audience's view; see [Test disclosure policies](guide/how-to/disclosure-policies.md). |
 | Storage | Restrict access to the store and tracing backends, encrypt at rest, and apply your retention period; `ProvenanceStore.delete_run` erases one run. A database store should run with a least-privileged role; see the [PostgreSQL store example](examples/postgres-store.md#operating-it). |
