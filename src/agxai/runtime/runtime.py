@@ -146,6 +146,12 @@ class Run:
 
     _execution: Execution
     _artifacts: list[SemanticArtifact] = field(default_factory=list, init=False, repr=False)
+    _evidence: list[Evidence] = field(default_factory=list, init=False, repr=False)
+    _decisions: list[Decision] = field(default_factory=list, init=False, repr=False)
+    # Tuples returned by the record properties, by list name, until that list grows.
+    _views: dict[str, tuple[SemanticArtifact, ...]] = field(
+        default_factory=dict, init=False, repr=False
+    )
     # Execution records added since `_execution` was last rebuilt, by field name.
     _added: dict[str, list[BaseModel]] = field(default_factory=dict, init=False, repr=False)
     _sequence: int = field(default=0, init=False, repr=False)
@@ -165,17 +171,36 @@ class Run:
     @property
     def artifacts(self) -> tuple[SemanticArtifact, ...]:
         """The semantic artifacts recorded during this run, in recording order."""
-        return tuple(self._artifacts)
+        return self._view("_artifacts")
 
     @property
     def evidence(self) -> tuple[Evidence, ...]:
         """The evidence recorded during this run, in recording order."""
-        return tuple(item for item in self._artifacts if isinstance(item, Evidence))
+        return cast("tuple[Evidence, ...]", self._view("_evidence"))
 
     @property
     def decisions(self) -> tuple[Decision, ...]:
         """The decisions recorded during this run, in recording order."""
-        return tuple(item for item in self._artifacts if isinstance(item, Decision))
+        return cast("tuple[Decision, ...]", self._view("_decisions"))
+
+    def _view(self, name: str) -> tuple[SemanticArtifact, ...]:
+        # Repeated reads return the same tuple; only a new record of that kind rebuilds it.
+        with self._lock:
+            view = self._views.get(name)
+            if view is None:
+                view = self._views[name] = tuple(getattr(self, name))
+            return view
+
+    def _add_artifact(self, artifact: SemanticArtifact) -> None:
+        with self._lock:
+            self._artifacts.append(artifact)
+            self._views.pop("_artifacts", None)
+            if isinstance(artifact, Evidence):
+                self._evidence.append(artifact)
+                self._views.pop("_evidence", None)
+            elif isinstance(artifact, Decision):
+                self._decisions.append(artifact)
+                self._views.pop("_decisions", None)
 
     def _current(self) -> Execution:
         # Rebuild lazily, so recording stays constant-time however large the run is.
@@ -1411,7 +1436,7 @@ class XAIRuntime:
             raise ValueError("artifact context contains an unsafe identifier")
         if not self.plugins.plugins and self.config.failure_mode is FailureMode.STRICT:
             raise XAIInstrumentationError("strict mode requires a plugin for semantic artifacts")
-        run._artifacts.append(artifact)
+        run._add_artifact(artifact)
         if self.plugins.plugins:
             await self._run_operation(lambda: self.plugins.record(artifact))
         return artifact

@@ -1971,6 +1971,38 @@ async def test_recorded_records_are_immutable_and_shared_by_run_views() -> None:
     await runtime.close()
 
 
+async def test_run_record_views_are_cached_until_a_record_of_that_kind_arrives() -> None:
+    runtime = XAIRuntime()
+    run = await runtime.start_run()
+    evidence = await runtime.record_evidence(
+        EvidenceInput(evidence_type="rule", summary="kept"), run=run
+    )
+    views = (run.artifacts, run.evidence, run.decisions)
+    assert run.artifacts is views[0]
+    assert run.evidence is views[1]
+    assert run.decisions is views[2]
+    assert run.decisions == ()
+
+    decision = await runtime.record_decision(DecisionInput(selected_action="REVIEW"), run=run)
+    assert run.evidence is views[1]
+    assert run.artifacts is not views[0]
+    assert run.artifacts == (evidence, decision)
+    assert run.decisions == (decision,)
+    assert run.decisions is run.decisions
+
+    more = await runtime.record_evidence(
+        EvidenceInput(evidence_type="rule", summary="more"), run=run
+    )
+    decisions = run.decisions
+    assert run.evidence == (evidence, more)
+    assert run.decisions is decisions
+    await runtime.record_artifact(policy(run.execution.context), run=run)
+    assert run.evidence[-1] is more
+    assert run.decisions is decisions
+    assert len(run.artifacts) == 4
+    await runtime.close()
+
+
 async def test_explain_decision_requires_a_decision_recorded_in_the_run() -> None:
     runtime = make_runtime()
     run = await runtime.start_run()
