@@ -93,8 +93,12 @@ deterministic text, explain again with a runtime that shares the policy and
 attribution providers but keeps the default structured engine:
 
 ```python
+from agxai import ExplanationRequest
+
 try:
-    explanation = await runtime.explain_decision(decision, audience=audience, run=run)
+    explanation = await runtime.explain_decision(
+        ExplanationRequest(decision=decision, audience=audience), run=run
+    )
 except XAIInstrumentationError:
     from agxai import AttributionEngine, ExplanationContext, PolicyProvider, XAIRuntime
 

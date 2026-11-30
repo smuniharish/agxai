@@ -22,7 +22,16 @@ from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from agxai import Audience, DecisionFactor, DecisionType, EvidenceType, XAIRuntime
+from agxai import (
+    Audience,
+    DecisionFactor,
+    DecisionInput,
+    DecisionType,
+    EvidenceInput,
+    EvidenceType,
+    ExplanationRequest,
+    XAIRuntime,
+)
 
 runtime = XAIRuntime(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
 
@@ -36,9 +45,11 @@ class Review(TypedDict, total=False):
 async def score_risk(state: Review) -> Review:
     risk_score = 0.91 if state["amount"] > 5000 else 0.12
     await runtime.record_evidence(
-        EvidenceType.TOOL_RESULT,
-        summary=f"Fraud model scored the transaction {risk_score:.2f}.",
-        confidence=0.97,
+        EvidenceInput(
+            evidence_type=EvidenceType.TOOL_RESULT,
+            summary=f"Fraud model scored the transaction {risk_score:.2f}.",
+            confidence=0.97,
+        )
     )
     return {"risk_score": risk_score}
 
@@ -49,16 +60,20 @@ async def route(state: Review) -> Review:
     selected = "HUMAN_REVIEW" if state["risk_score"] >= 0.8 else "AUTO_APPROVE"
     evidence_ids = [item.id for item in run.evidence]
     await runtime.record_decision(
-        selected,
-        decision_type=DecisionType.ROUTING,
-        candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
-        evidence_ids=evidence_ids,
-        factors=[
-            DecisionFactor(
-                name="fraud_risk_score", value=state["risk_score"], evidence_ids=evidence_ids
-            )
-        ],
-        confidence=0.93,
+        DecisionInput(
+            selected_action=selected,
+            decision_type=DecisionType.ROUTING,
+            candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
+            evidence_ids=evidence_ids,
+            factors=[
+                DecisionFactor(
+                    name="fraud_risk_score",
+                    value=state["risk_score"],
+                    evidence_ids=evidence_ids,
+                )
+            ],
+            confidence=0.93,
+        )
     )
     return {"route": selected}
 
@@ -77,7 +92,8 @@ async def main() -> None:
         result = await graph.ainvoke({"amount": 9200.0})
     (run,) = runs
     explanation = await runtime.explain_decision(
-        run.decisions[-1], audience=Audience.AUDITOR, run=run
+        ExplanationRequest(decision=run.decisions[-1], audience=Audience.AUDITOR),
+        run=run,
     )
     print(result["route"], explanation.summary, explanation.reasons)
 
@@ -89,7 +105,8 @@ asyncio.run(main())
   changes; `run.evidence` and `run.decisions` hold what the nodes recorded.
 - Record a decision where it is made, with its alternatives and the evidence
   it relied on. Factors with `evidence_ids` drive attribution.
-- Link derived data with `record_provenance(source_id, target_id, "DERIVED_FROM")`,
+- Link derived data with
+  `record_provenance(ProvenanceInput(source_id=..., target_id=..., relation="DERIVED_FROM"))`,
   for example from a transaction URI to the evidence computed from it.
 
 ## Synchronous graphs and nodes
@@ -101,14 +118,21 @@ synchronous node, run a recording coroutine with `run_sync`:
 def score_risk(state: Review) -> Review:
     risk_score = 0.91 if state["amount"] > 5000 else 0.12
     runtime.run_sync(
-        runtime.record_evidence(EvidenceType.TOOL_RESULT, summary=f"Scored {risk_score:.2f}.")
+        runtime.record_evidence(
+            EvidenceInput(
+                evidence_type=EvidenceType.TOOL_RESULT,
+                summary=f"Scored {risk_score:.2f}.",
+            )
+        )
     )
     return {"risk_score": risk_score}
 
 
 with runtime.collect_runs() as runs:
     result = graph.invoke({"amount": 9200.0})
-explanation = runtime.run_sync(runtime.explain_decision(runs[0].decisions[-1], run=runs[0]))
+explanation = runtime.run_sync(
+    runtime.explain_decision(ExplanationRequest(decision=runs[0].decisions[-1]), run=runs[0])
+)
 ```
 
 The current run reaches tools, middleware, and subgraphs through context
@@ -139,18 +163,22 @@ class DecisionRecorder(AgentMiddleware):
         results = [message for message in messages if isinstance(message, ToolMessage)]
         evidence = [
             await self.runtime.record_evidence(
-                EvidenceType.TOOL_RESULT,
-                summary=f"{message.name} returned {message.text}.",
-                content_reference=f"tool-call://{message.tool_call_id}",
+                EvidenceInput(
+                    evidence_type=EvidenceType.TOOL_RESULT,
+                    summary=f"{message.name} returned {message.text}.",
+                    content_reference=f"tool-call://{message.tool_call_id}",
+                )
             )
             for message in results
         ]
         score = max((float(message.text) for message in results), default=0.0)
         await self.runtime.record_decision(
-            "ESCALATE_FOR_REVIEW" if score >= 0.8 else "NO_ACTION",
-            decision_type=DecisionType.ESCALATION,
-            candidate_actions=["ESCALATE_FOR_REVIEW", "NO_ACTION"],
-            evidence_ids=[item.id for item in evidence],
+            DecisionInput(
+                selected_action="ESCALATE_FOR_REVIEW" if score >= 0.8 else "NO_ACTION",
+                decision_type=DecisionType.ESCALATION,
+                candidate_actions=["ESCALATE_FOR_REVIEW", "NO_ACTION"],
+                evidence_ids=[item.id for item in evidence],
+            )
         )
         return None
 

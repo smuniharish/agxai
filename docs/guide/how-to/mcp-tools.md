@@ -73,9 +73,11 @@ showed as [evidence](../concepts/evidence.md), and point back to the call:
 
 ```python
 await runtime.record_evidence(
-    EvidenceType.TOOL_RESULT,
-    summary="The page title was 'Example Domain'.",
-    content_reference=f"tool-call://{tool_call_id}",
+    EvidenceInput(
+        evidence_type=EvidenceType.TOOL_RESULT,
+        summary="The page title was 'Example Domain'.",
+        content_reference=f"tool-call://{tool_call_id}",
+    )
 )
 ```
 

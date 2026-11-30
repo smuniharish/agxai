@@ -13,7 +13,15 @@ score anywhere in the serialized explanation:
 ```python
 import pytest
 
-from agxai import Audience, DecisionFactor, PolicyProvider, XAIRuntime
+from agxai import (
+    Audience,
+    DecisionFactor,
+    DecisionInput,
+    EvidenceInput,
+    ExplanationRequest,
+    PolicyProvider,
+    XAIRuntime,
+)
 
 
 @pytest.fixture
@@ -21,11 +29,15 @@ async def recorded():
     runtime = XAIRuntime()
     runtime.register(PolicyProvider, CustomerSafePolicy())
     run = await runtime.start_run()
-    score = await runtime.record_evidence("tool_result", summary="Fraud score 0.91.", run=run)
+    score = await runtime.record_evidence(
+        EvidenceInput(evidence_type="tool_result", summary="Fraud score 0.91."), run=run
+    )
     decision = await runtime.record_decision(
-        "HUMAN_REVIEW",
-        evidence_ids=[score.id],
-        factors=[DecisionFactor(name="fraud_risk_score", value=0.91, evidence_ids=[score.id])],
+        DecisionInput(
+            selected_action="HUMAN_REVIEW",
+            evidence_ids=[score.id],
+            factors=[DecisionFactor(name="fraud_risk_score", value=0.91, evidence_ids=[score.id])],
+        ),
         run=run,
     )
     await runtime.finish_run(run)
@@ -36,7 +48,9 @@ async def recorded():
 async def test_only_internal_audiences_see_the_score(recorded, audience) -> None:
     runtime, run, decision = recorded
 
-    explanation = await runtime.explain_decision(decision, audience=audience, run=run)
+    explanation = await runtime.explain_decision(
+        ExplanationRequest(decision=decision, audience=audience), run=run
+    )
 
     if audience == Audience.END_USER:
         assert explanation.contributing_factors == explanation.supporting_evidence == []

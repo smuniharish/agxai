@@ -89,6 +89,7 @@ nav = [
   { "API reference" = [
     "api/index.md",
     { "Runtime" = "api/runtime.md" },
+    { "Request models" = "api/inputs.md" },
     { "Framework integrations" = "api/integrations.md" },
     { "Configuration" = "api/config.md" },
     { "Canonical models" = "api/models.md" },

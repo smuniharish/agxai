@@ -8,6 +8,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 
 from agxai import DecisionType, ExecutionStatus, ToolStatus, XAIRuntime
+from agxai.core.inputs import DecisionInput, ExplanationRequest
 from tests.fakes import scripted_model, tool_call
 
 
@@ -24,7 +25,9 @@ class RecordDecision(AgentMiddleware):
 
     async def aafter_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
         if not getattr(state["messages"][-1], "tool_calls", None):
-            await self.runtime.record_decision("ESCALATE", decision_type=DecisionType.ESCALATION)
+            await self.runtime.record_decision(
+                DecisionInput(selected_action="ESCALATE", decision_type=DecisionType.ESCALATION)
+            )
 
 
 async def test_create_agent_runs_are_captured_end_to_end() -> None:
@@ -54,5 +57,7 @@ async def test_create_agent_runs_are_captured_end_to_end() -> None:
         ToolStatus.SUCCEEDED,
     )
     assert [decision.selected_action for decision in run.decisions] == ["ESCALATE"]
-    explanation = await runtime.explain_decision(run.decisions[0], run=run)
+    explanation = await runtime.explain_decision(
+        ExplanationRequest(decision=run.decisions[0]), run=run
+    )
     assert explanation.summary == "The escalation decision selected 'ESCALATE'."

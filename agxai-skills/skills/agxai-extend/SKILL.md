@@ -13,10 +13,10 @@ description: >-
   skill covers those.
 license: Apache-2.0
 compatibility: >-
-  Python 3.12 or newer with agxai 1.x installed (pip install agxai). No agent
+  Python 3.12 or newer with agxai 2.x installed (pip install agxai). No agent
   framework is required by the templates; the scripts run offline.
 metadata:
-  version: "1.0.3"
+  version: "2.0.0"
   documentation: "https://agxai.readthedocs.io/en/latest/integrations/custom-frameworks/"
 ---
 

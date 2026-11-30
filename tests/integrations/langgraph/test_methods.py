@@ -14,6 +14,7 @@ from agxai import (
     XAIRuntime,
 )
 from agxai.core import ExecutionFailedEvent
+from agxai.core.inputs import EvidenceInput
 from agxai.integrations.langgraph import InstrumentedGraph
 from tests.helpers import FailingStore, State, executions, linear_graph
 
@@ -34,7 +35,11 @@ def make_runtime() -> XAIRuntime:
 
 def recording_node(runtime: XAIRuntime):
     def node(state: State) -> State:
-        runtime.run_sync(runtime.record_evidence("rule", summary=f"seen {state['count']}"))
+        runtime.run_sync(
+            runtime.record_evidence(
+                EvidenceInput(evidence_type="rule", summary=f"seen {state['count']}")
+            )
+        )
         return increment(state)
 
     return node

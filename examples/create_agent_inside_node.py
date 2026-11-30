@@ -20,7 +20,7 @@ from create_agent_decision_explanation import DecisionRecorder, check_fraud_risk
 from langchain.agents import create_agent
 from langgraph.graph import END, START, StateGraph
 
-from agxai import Audience, XAIRuntime
+from agxai import Audience, ExplanationRequest, XAIRuntime
 
 
 class Review(TypedDict, total=False):
@@ -77,7 +77,7 @@ async def main() -> None:
         },
     )
     explanation = await runtime.explain_decision(
-        run.decisions[-1], audience=Audience.END_USER, run=run
+        ExplanationRequest(decision=run.decisions[-1], audience=Audience.END_USER), run=run
     )
     show("Explanation", explanation.model_dump(mode="json", include={"summary", "reasons"}))
 

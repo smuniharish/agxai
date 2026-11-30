@@ -8,6 +8,7 @@ shows the module where the class is defined.
 | Page | Contents |
 | --- | --- |
 | [Runtime](runtime.md) | `XAIRuntime`, `Run`, `XAIInstrumentationError`, `Registry`, `RUN_ID_METADATA_KEY` |
+| [Request models](inputs.md) | `DecisionInput`, `EvidenceInput`, and the other inputs of the `record_*` methods, and `ExplanationRequest` |
 | [Framework integrations](integrations.md) | `FrameworkInstrumentor`, optional `LangGraphInstrumentor` and `InstrumentedGraph`, `RunInterrupt` |
 | [Configuration](config.md) | `XAIConfig` |
 | [Canonical models](models.md) | Execution records, decision records, explanation records, events, and enumerations |

@@ -18,7 +18,13 @@ from datetime import UTC, datetime
 from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
-from agxai import ExecutionStatus, FrameworkInstrumentor, ToolStatus
+from agxai import (
+    ExecutionStatus,
+    FrameworkInstrumentor,
+    NodeExecutionInput,
+    ToolExecutionInput,
+    ToolStatus,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Mapping
@@ -70,10 +76,12 @@ class AgentInstrumentor(FrameworkInstrumentor[Agent, InstrumentedAgent]):
     ) -> None:
         """(3) Record a tool call reported by the framework; ``started`` is a perf_counter()."""
         await self.runtime.record_tool(
-            tool_name,
-            status=ToolStatus.FAILED if failed else ToolStatus.SUCCEEDED,
-            latency_ms=(perf_counter() - started) * 1000,
-            metadata=metadata,
+            ToolExecutionInput(
+                tool_name=tool_name,
+                status=ToolStatus.FAILED if failed else ToolStatus.SUCCEEDED,
+                latency_ms=(perf_counter() - started) * 1000,
+                metadata=metadata,
+            )
         )
 
     async def _node(
@@ -84,9 +92,11 @@ class AgentInstrumentor(FrameworkInstrumentor[Agent, InstrumentedAgent]):
         metadata: Mapping[str, Any],
     ) -> None:
         await self.runtime.record_node(
-            name,
-            status=status,
-            started_at=started_at,
-            ended_at=datetime.now(UTC),
-            metadata=metadata,
+            NodeExecutionInput(
+                node_id=name,
+                status=status,
+                started_at=started_at,
+                ended_at=datetime.now(UTC),
+                metadata=metadata,
+            )
         )

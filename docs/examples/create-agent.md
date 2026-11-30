@@ -33,27 +33,31 @@ class DecisionRecorder(AgentMiddleware):
         results = [message for message in messages if isinstance(message, ToolMessage)]
         evidence = [
             await self.runtime.record_evidence(
-                EvidenceType.TOOL_RESULT,
-                summary=f"{message.name} returned {message.content}.",
-                content_reference=f"tool-call://{message.tool_call_id}",
-                confidence=1.0,
+                EvidenceInput(
+                    evidence_type=EvidenceType.TOOL_RESULT,
+                    summary=f"{message.name} returned {message.content}.",
+                    content_reference=f"tool-call://{message.tool_call_id}",
+                    confidence=1.0,
+                )
             )
             for message in results
         ]
         score = max((float(message.content) for message in results), default=0.0)
         await self.runtime.record_decision(
-            "ESCALATE_FOR_REVIEW" if score >= self.threshold else "NO_ACTION",
-            decision_type=DecisionType.ESCALATION,
-            candidate_actions=["ESCALATE_FOR_REVIEW", "NO_ACTION"],
-            evidence_ids=[item.id for item in evidence],
-            factors=[
-                DecisionFactor(
-                    name="fraud_risk_score",
-                    value=score,
-                    evidence_ids=[item.id for item in evidence],
-                ),
-                DecisionFactor(name="escalation_threshold", value=self.threshold),
-            ],
+            DecisionInput(
+                selected_action="ESCALATE_FOR_REVIEW" if score >= self.threshold else "NO_ACTION",
+                decision_type=DecisionType.ESCALATION,
+                candidate_actions=["ESCALATE_FOR_REVIEW", "NO_ACTION"],
+                evidence_ids=[item.id for item in evidence],
+                factors=[
+                    DecisionFactor(
+                        name="fraud_risk_score",
+                        value=score,
+                        evidence_ids=[item.id for item in evidence],
+                    ),
+                    DecisionFactor(name="escalation_threshold", value=self.threshold),
+                ],
+            )
         )
         return None
 ```

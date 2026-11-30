@@ -55,28 +55,32 @@ Instrumentation and runs:
 
 ## Recording
 
-Every method is a coroutine, accepts `run=` (default: `current_run`),
-and returns the record it created:
+Every method is a coroutine that takes exactly one request model, plus an
+optional keyword-only `run=` (default: `current_run`), and returns the record it
+created. Request models are frozen Pydantic models that reject unknown fields and
+non-finite numbers; the runtime generates the record's `id`, `timestamp`, and
+`context`, so callers cannot supply them. All request models are importable from
+`agxai`.
 
-| Method | Records |
-| --- | --- |
-| `record_evidence(evidence_type, *, summary, content_reference, source, confidence, quality, metadata)` | `Evidence` the application relied on. `confidence` and `quality` are 0 to 1. |
-| `record_decision(selected_action, *, decision_type, candidate_actions, evidence_ids, provenance_ids, factors, policy_references, confidence, uncertainty, metadata)` | A `Decision`. `factors` is a list of `DecisionFactor(name, value, weight=None, evidence_ids=[])`. |
-| `record_provenance(source_id, target_id, relation, *, metadata)` | A `ProvenanceLink`: the target was derived from, supported by, or produced by the source. |
-| `record_human_interaction(interaction_type, *, actor_reference, request_reference, response_reference, metadata)` | An approval, rejection, edit, interrupt, or resume. Works after the run finished. |
-| `record_memory(memory_id, operation, *, namespace, content_reference, private=True, metadata)` | A long-term memory read or write, by reference. |
-| `record_tool(tool_name, *, tool_id, status, tool_call_id, input_reference, output_reference, latency_ms, metadata)` | A tool call made outside the graph. Graph tools are captured automatically. |
-| `record_retrieval(retriever_id, *, documents, query_reference, reranker, metadata)` | A retrieval made outside the graph. LangChain retrievers are captured automatically. |
-| `record_node(node_id, *, status, started_at, ended_at, attempt, parent_node_id, metadata)` | A node execution, for manual runs. |
-| `record_state_delta(node_id, before, after, *, metadata)` | A state change, filtered by the capture mode, for manual runs. |
-| `record_checkpoint(checkpoint_id, *, parent_checkpoint_id, restored, metadata)` | A checkpoint link, for manual runs or with `capture_checkpoints=False`. |
-| `record_artifact(artifact)` | Deliver an `AttributionResult`, `Explanation`, or `PolicyDecision` to plugins. |
+| Method | Request model fields | Records |
+| --- | --- | --- |
+| `record_evidence(EvidenceInput)` | `evidence_type`, `summary`, `content_reference`, `source`, `confidence`, `quality`, `metadata` | `Evidence` the application relied on. `confidence` and `quality` are 0 to 1. |
+| `record_decision(DecisionInput)` | `selected_action`, `decision_type`, `candidate_actions`, `evidence_ids`, `provenance_ids`, `factors`, `policy_references`, `confidence`, `uncertainty`, `metadata` | A `Decision`. `factors` is a list of `DecisionFactor(name, value, weight=None, evidence_ids=[])`. Non-empty `candidate_actions` must include `selected_action`. |
+| `record_provenance(ProvenanceInput)` | `source_id`, `target_id`, `relation`, `metadata` | A `ProvenanceLink`: the target was derived from, supported by, or produced by the source. |
+| `record_human_interaction(HumanInteractionInput)` | `interaction_type`, `actor_reference`, `request_reference`, `response_reference`, `metadata` | An approval, rejection, edit, interrupt, or resume. Works after the run finished. |
+| `record_memory(MemoryInput)` | `memory_id`, `operation`, `namespace`, `content_reference`, `private=True`, `metadata` | A long-term memory read or write, by reference. |
+| `record_tool(ToolExecutionInput)` | `tool_name`, `tool_id`, `status`, `tool_call_id`, `input_reference`, `output_reference`, `latency_ms`, `metadata` | A tool call made outside the graph. Graph tools are captured automatically. |
+| `record_retrieval(RetrievalInput)` | `retriever_id`, `documents`, `query_reference`, `reranker`, `metadata` | A retrieval made outside the graph. LangChain retrievers are captured automatically. |
+| `record_node(NodeExecutionInput)` | `node_id`, `status`, `started_at`, `ended_at`, `attempt`, `parent_node_id`, `metadata` | A node execution, for manual runs. |
+| `record_state_delta(StateDeltaInput)` | `node_id`, `before`, `after`, `metadata` | A state change, filtered by the capture mode, for manual runs. |
+| `record_checkpoint(CheckpointInput)` | `checkpoint_id`, `parent_checkpoint_id`, `restored`, `metadata` | A checkpoint link, for manual runs or with `capture_checkpoints=False`. |
+| `record_artifact(artifact)` | an existing model | Deliver an `AttributionResult`, `Explanation`, or `PolicyDecision` to plugins. |
 
 Explaining:
 
 | Method | Purpose |
 | --- | --- |
-| `explain_decision(decision, *, audience=Audience.DEVELOPER, run=None) -> Explanation` | Gather the decision's evidence, attribute, apply the exposure policy, and render. Raises `ValueError` if the decision is not from `run`. |
+| `explain_decision(ExplanationRequest(decision=..., audience=Audience.DEVELOPER), *, run=None) -> Explanation` | Gather the decision's evidence, attribute, apply the exposure policy, and render. Raises `ValueError` if the decision is not from `run`. |
 | `explain(context: ExplanationContext) -> Explanation` | The same for a context you build, for example from stored records. |
 | `attribute(context) -> AttributionResult` | Attribution only. |
 

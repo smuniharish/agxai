@@ -16,6 +16,12 @@ from langgraph.errors import GraphBubbleUp, GraphInterrupt
 from langgraph.types import Command
 from pydantic import BaseModel
 
+from agxai.core.inputs import (
+    NodeExecutionInput,
+    RetrievalInput,
+    StateDeltaInput,
+    ToolExecutionInput,
+)
 from agxai.core.models import (
     ExecutionStatus,
     FailureMode,
@@ -297,10 +303,12 @@ class _Capture:
 
     async def _node_completed(self, start: _NodeStart, outputs: Any) -> None:
         await self.runtime.record_state_delta(
-            start.name,
-            start.before,
-            {**start.before, **node_update(outputs)},
-            metadata=start.metadata,
+            StateDeltaInput(
+                node_id=start.name,
+                before=start.before,
+                after={**start.before, **node_update(outputs)},
+                metadata=start.metadata,
+            ),
             run=self.run,
         )
         await self._node_finished(start, ExecutionStatus.COMPLETED)
@@ -312,12 +320,14 @@ class _Capture:
         extra: Mapping[str, Any] | None = None,
     ) -> None:
         await self.runtime.record_node(
-            start.name,
-            status=status,
-            started_at=start.started_at,
-            attempt=start.attempt,
-            parent_node_id=start.parent,
-            metadata={**start.metadata, **(extra or {})},
+            NodeExecutionInput(
+                node_id=start.name,
+                status=status,
+                started_at=start.started_at,
+                attempt=start.attempt,
+                parent_node_id=start.parent,
+                metadata={**start.metadata, **(extra or {})},
+            ),
             run=self.run,
         )
 
@@ -332,11 +342,13 @@ class _Capture:
         if error_type is not None:
             metadata["error_type"] = error_type
         await self.runtime.record_tool(
-            start.name,
-            status=status,
-            tool_call_id=start.tool_call_id,
-            latency_ms=(monotonic() - start.started) * 1000,
-            metadata=metadata,
+            ToolExecutionInput(
+                tool_name=start.name,
+                status=status,
+                tool_call_id=start.tool_call_id,
+                latency_ms=(monotonic() - start.started) * 1000,
+                metadata=metadata,
+            ),
             run=self.run,
         )
 
@@ -348,16 +360,18 @@ class _Capture:
         extra: Mapping[str, Any] | None = None,
     ) -> None:
         await self.runtime.record_retrieval(
-            start.name,
-            documents=[
-                retrieved_document(document, rank)
-                for rank, document in enumerate(documents, start=1)
-            ],
-            metadata={
-                "langchain_run_id": str(run_id),
-                "latency_ms": (monotonic() - start.started) * 1000,
-                **(extra or {}),
-            },
+            RetrievalInput(
+                retriever_id=start.name,
+                documents=[
+                    retrieved_document(document, rank)
+                    for rank, document in enumerate(documents, start=1)
+                ],
+                metadata={
+                    "langchain_run_id": str(run_id),
+                    "latency_ms": (monotonic() - start.started) * 1000,
+                    **(extra or {}),
+                },
+            ),
             run=self.run,
         )
 

@@ -7,10 +7,18 @@ on.
 
 ```python
 await runtime.record_provenance(
-    "bank-api://accounts/4471/transactions/8841", "transaction://8841", "PRODUCED_BY"
+    ProvenanceInput(
+        source_id="bank-api://accounts/4471/transactions/8841",
+        target_id="transaction://8841",
+        relation="PRODUCED_BY",
+    )
 )
-await runtime.record_provenance("transaction://8841", score.id, "DERIVED_FROM")
-await runtime.record_provenance(score.id, decision.id, "SUPPORTED_BY")
+await runtime.record_provenance(
+    ProvenanceInput(source_id="transaction://8841", target_id=score.id, relation="DERIVED_FROM")
+)
+await runtime.record_provenance(
+    ProvenanceInput(source_id=score.id, target_id=decision.id, relation="SUPPORTED_BY")
+)
 ```
 
 ![A decision's lineage, as walked by store.lineage](../../assets/diagrams/provenance-flow.png)

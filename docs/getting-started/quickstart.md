@@ -51,7 +51,7 @@ instrumented call that is executing the node.
 ```python
 from typing import TypedDict
 
-from agxai import DecisionType, EvidenceType
+from agxai import DecisionInput, DecisionType, EvidenceInput, EvidenceType
 
 
 class Review(TypedDict, total=False):
@@ -63,9 +63,11 @@ class Review(TypedDict, total=False):
 async def score_risk(state: Review) -> Review:
     risk_score = 0.91 if state["amount"] > 5000 else 0.12
     await runtime.record_evidence(
-        EvidenceType.TOOL_RESULT,
-        summary=f"Fraud model scored the transaction {risk_score:.2f}.",
-        confidence=0.97,
+        EvidenceInput(
+            evidence_type=EvidenceType.TOOL_RESULT,
+            summary=f"Fraud model scored the transaction {risk_score:.2f}.",
+            confidence=0.97,
+        )
     )
     return {"risk_score": risk_score}
 
@@ -75,11 +77,13 @@ async def route(state: Review) -> Review:
     assert run is not None
     selected = "HUMAN_REVIEW" if state["risk_score"] >= 0.8 else "AUTO_APPROVE"
     await runtime.record_decision(
-        selected,
-        decision_type=DecisionType.ROUTING,
-        candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
-        evidence_ids=[item.id for item in run.evidence],
-        confidence=0.93,
+        DecisionInput(
+            selected_action=selected,
+            decision_type=DecisionType.ROUTING,
+            candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
+            evidence_ids=[item.id for item in run.evidence],
+            confidence=0.93,
+        )
     )
     return {"route": selected}
 ```
@@ -109,7 +113,7 @@ after the call returns.
 ```python
 import asyncio
 
-from agxai import Audience
+from agxai import Audience, ExplanationRequest
 
 
 async def main() -> None:
@@ -121,7 +125,8 @@ async def main() -> None:
     print([f"{node.node_id}: {node.status}" for node in run.execution.nodes])
 
     explanation = await runtime.explain_decision(
-        run.decisions[0], audience=Audience.AUDITOR, run=run
+        ExplanationRequest(decision=run.decisions[0], audience=Audience.AUDITOR),
+        run=run,
     )
     print(explanation.summary)
     print(explanation.reasons)
@@ -154,7 +159,12 @@ methods are coroutines, so a synchronous node runs them with `runtime.run_sync`:
 def score_risk(state: Review) -> Review:
     risk_score = 0.91 if state["amount"] > 5000 else 0.12
     runtime.run_sync(
-        runtime.record_evidence(EvidenceType.TOOL_RESULT, summary=f"Scored {risk_score:.2f}.")
+        runtime.record_evidence(
+            EvidenceInput(
+                evidence_type=EvidenceType.TOOL_RESULT,
+                summary=f"Scored {risk_score:.2f}.",
+            )
+        )
     )
     return {"risk_score": risk_score}
 ```

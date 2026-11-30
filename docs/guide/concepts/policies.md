@@ -149,6 +149,21 @@ entire explanation. This prevents inference from other fields, metadata,
 context, policy reasons, or generated text. No LLM or custom explanation
 engine is called in this mode.
 
+### Combining policies
+
+Exposure decisions are combined in one place, deterministically, and the
+result does not depend on the order of the policies:
+
+| Situation | Result |
+| --- | --- |
+| No applicable policy | Every field is shown except the built-in `private_memory`, `raw_content`, and `content_reference` restrictions. |
+| A policy has `allowed=False` | Every field is withheld, whatever other policies allow. |
+| One policy allows a field, another denies it | The field is withheld; denial always wins. |
+| Several policies have `allowed_fields` | A field is shown only if every allowlist names it and no policy denies it. |
+| Any policy has `withhold_related=True` and any policy restricts a field | The whole explanation is withheld, even when the restriction comes from a policy with `withhold_related=False`. |
+| A policy is for another audience or action | It is ignored. |
+| Policy evaluation raises, times out, or returns a mismatched decision | `explain` raises `XAIInstrumentationError` in every failure mode; no explanation is returned. |
+
 ### Whole-explanation withholding
 
 When `withhold_related=True` (the default) and any applicable policy denies a

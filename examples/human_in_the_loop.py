@@ -22,6 +22,7 @@ from langgraph.types import Command, interrupt
 
 from agxai import (
     Execution,
+    HumanInteractionInput,
     HumanInteractionType,
     ProvenanceStore,
     StoreFilter,
@@ -83,7 +84,10 @@ async def main() -> None:
 
     # Recorded after the run finished, and still added to the stored record.
     await runtime.record_human_interaction(
-        HumanInteractionType.APPROVAL, actor_reference="reviewer:ana", run=resumed_run
+        HumanInteractionInput(
+            interaction_type=HumanInteractionType.APPROVAL, actor_reference="reviewer:ana"
+        ),
+        run=resumed_run,
     )
 
     show("Paused run", describe(paused_run.execution))

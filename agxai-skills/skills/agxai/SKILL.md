@@ -14,11 +14,11 @@ description: >-
   chain-of-thought.
 license: Apache-2.0
 compatibility: >-
-  Python 3.12 or newer. Installs agxai 1.x from PyPI; LangGraph and LangChain
+  Python 3.12 or newer. Installs agxai 2.x from PyPI; LangGraph and LangChain
   support needs agxai[langgraph]. scripts/verify_setup.py runs offline in the
   project's Python environment.
 metadata:
-  version: "1.0.3"
+  version: "2.0.0"
   documentation: "https://agxai.readthedocs.io"
 ---
 
@@ -65,14 +65,20 @@ Copy this checklist and keep it current:
 
    ```python
    evidence = await runtime.record_evidence(
-       EvidenceType.TOOL_RESULT, summary="Fraud model scored the transaction 0.91.", confidence=0.97
+       EvidenceInput(
+           evidence_type=EvidenceType.TOOL_RESULT,
+           summary="Fraud model scored the transaction 0.91.",
+           confidence=0.97,
+       )
    )
    await runtime.record_decision(
-       "HUMAN_REVIEW",
-       decision_type=DecisionType.ROUTING,
-       candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
-       evidence_ids=[evidence.id],
-       factors=[DecisionFactor(name="fraud_risk_score", value=0.91, evidence_ids=[evidence.id])],
+       DecisionInput(
+           selected_action="HUMAN_REVIEW",
+           decision_type=DecisionType.ROUTING,
+           candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
+           evidence_ids=[evidence.id],
+           factors=[DecisionFactor(name="fraud_risk_score", value=0.91, evidence_ids=[evidence.id])],
+       )
    )
    ```
 
@@ -82,7 +88,9 @@ Copy this checklist and keep it current:
    with runtime.collect_runs() as runs:
        result = await graph.ainvoke({"amount": 9200.0})
    (run,) = runs
-   explanation = await runtime.explain_decision(run.decisions[-1], audience=Audience.AUDITOR, run=run)
+   explanation = await runtime.explain_decision(
+       ExplanationRequest(decision=run.decisions[-1], audience=Audience.AUDITOR), run=run
+   )
    ```
 
 5. If audiences may see different things, register a `PolicyProvider` and

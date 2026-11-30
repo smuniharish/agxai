@@ -15,7 +15,7 @@ from time import perf_counter
 import pytest
 from instrumentor_template import AgentInstrumentor, InstrumentedAgent
 
-from agxai import ExecutionStatus, ToolStatus, XAIRuntime
+from agxai import DecisionInput, ExecutionStatus, ToolStatus, XAIRuntime
 
 
 class ScriptedAgent:
@@ -32,7 +32,9 @@ class ScriptedAgent:
             if self.fail:
                 raise RuntimeError("agent failed")
             await self.instrumentor.tool_call("search", started=started)
-        await self.instrumentor.runtime.record_decision("ANSWER", candidate_actions=["ANSWER"])
+        await self.instrumentor.runtime.record_decision(
+            DecisionInput(selected_action="ANSWER", candidate_actions=["ANSWER"])
+        )
         return f"done: {task}"
 
     def run(self, task: str) -> str:

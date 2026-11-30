@@ -33,6 +33,7 @@ from agxai.core import (
     ExplanationEngine,
     MemoryReference,
 )
+from agxai.core.inputs import DecisionInput, ExplanationRequest
 from agxai.explanation import ExplanationDraft
 from agxai.explanation.engines import (
     _block_text,
@@ -399,13 +400,17 @@ async def test_llm_engine_explains_a_recorded_decision_through_a_chat_model() ->
     runtime.register(ExplanationEngine, LLMExplanationEngine(model, enabled=True))
     run = await runtime.start_run()
     decision = await runtime.record_decision(
-        "HUMAN_REVIEW",
-        decision_type="routing",
-        factors=[DecisionFactor(name="fraud_risk_score", value=0.91)],
+        DecisionInput(
+            selected_action="HUMAN_REVIEW",
+            decision_type="routing",
+            factors=[DecisionFactor(name="fraud_risk_score", value=0.91)],
+        ),
         run=run,
     )
 
-    explanation = await runtime.explain_decision(decision, audience="end_user", run=run)
+    explanation = await runtime.explain_decision(
+        ExplanationRequest(decision=decision, audience="end_user"), run=run
+    )
 
     assert explanation.metadata == {"engine": "llm", "validated": True}
     assert explanation.summary == APPROVED_SUMMARY
@@ -1379,3 +1384,42 @@ async def test_withhold_related_keeps_clues_out_of_llm_prompts_and_output() -> N
 
     assert prompts == []
     assert result.summary == "Explanation withheld by policy."
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "hidden", "shown"),
+    [
+        (deny(), deny("reasons"), {"reasons"}, {"supporting_evidence"}),
+        (
+            deny(allow_only={"reasons", "supporting_evidence", "selected_action"}),
+            deny("supporting_evidence"),
+            {"supporting_evidence", "contributing_factors"},
+            {"reasons"},
+        ),
+        (deny(allowed=False), deny(allow_only=set(SECTIONS)), set(SECTIONS), set()),
+    ],
+    ids=["allow-all-vs-deny", "allow-list-vs-deny", "denied-vs-allow-list"],
+)
+async def test_conflicting_policies_resolve_to_the_most_restrictive_in_any_order(
+    first: PolicyDecision, second: PolicyDecision, hidden: set[str], shown: set[str]
+) -> None:
+    base = with_attribution(explanation_context())
+    outputs = []
+    for policies in ([first, second], [second, first]):
+        result = await StructuredExplanationEngine().explain(
+            base.model_copy(
+                update={
+                    "policies": [
+                        policy.model_copy(update={"context": base.execution.context})
+                        for policy in policies
+                    ]
+                }
+            )
+        )
+        outputs.append(result.model_dump(exclude={"id", "timestamp"}))
+        for field in hidden:
+            assert getattr(result, field) == []
+        for field in shown:
+            assert getattr(result, field)
+
+    assert outputs[0] == outputs[1]

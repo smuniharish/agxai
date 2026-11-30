@@ -4,10 +4,11 @@
 
 | Version | Supported |
 | --- | --- |
-| 1.x | Yes: security fixes are released as 1.x patch versions |
-| 0.1.x | No: upgrade to 1.x |
+| 2.x | Yes: security fixes are released as 2.x patch versions |
+| 1.x | No: upgrade to 2.x |
+| 0.1.x | No: upgrade to 2.x |
 
-Fixes are made on the latest 1.x release. Unreleased development code receives
+Fixes are made on the latest 2.x release. Unreleased development code receives
 fixes before release.
 
 ## Reporting a vulnerability

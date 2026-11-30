@@ -86,7 +86,7 @@ def check_environment(*, langgraph: bool) -> bool:
     version = installed("agxai")
     if version is None:
         return report(False, "agxai is not installed: pip install agxai")
-    report(release(version)[:1] == (1,), f"agxai {version} (1.x expected by this skill)")
+    report(release(version)[:1] == (2,), f"agxai {version} (2.x expected by this skill)")
     required = REQUIRED | LANGGRAPH if langgraph else REQUIRED
     for distribution, (lowest, below) in required.items():
         found = installed(distribution)
@@ -119,17 +119,25 @@ class Review(TypedDict, total=False):
 
 
 async def check_core() -> None:
-    from agxai import ExecutionStatus, XAIRuntime
+    from agxai import (
+        DecisionInput,
+        EvidenceInput,
+        ExecutionStatus,
+        ExplanationRequest,
+        XAIRuntime,
+    )
 
     runtime = XAIRuntime(application_id="verify-setup", graph_id="core")
     run = await runtime.start_run()
     with runtime.activate_run(run):
         evidence = await runtime.record_evidence(
-            "rule", summary="Amount exceeds the review threshold."
+            EvidenceInput(evidence_type="rule", summary="Amount exceeds the review threshold.")
         )
-        decision = await runtime.record_decision("REVIEW", evidence_ids=[evidence.id])
+        decision = await runtime.record_decision(
+            DecisionInput(selected_action="REVIEW", evidence_ids=[evidence.id])
+        )
     await runtime.finish_run(run)
-    explanation = await runtime.explain_decision(decision, run=run)
+    explanation = await runtime.explain_decision(ExplanationRequest(decision=decision), run=run)
     report(
         run.execution.status is ExecutionStatus.COMPLETED
         and bool(explanation.supporting_evidence)
@@ -167,11 +175,15 @@ def end_user_policy() -> PolicyProvider:
 def review_graph(runtime: XAIRuntime):
     from langgraph.graph import END, START, StateGraph
 
-    from agxai import DecisionFactor, DecisionType, EvidenceType
+    from agxai import DecisionFactor, DecisionInput, DecisionType, EvidenceInput, EvidenceType
 
     async def score(state: Review) -> Review:
         await runtime.record_evidence(
-            EvidenceType.TOOL_RESULT, summary=f"Risk model scored {SCORE}.", confidence=0.95
+            EvidenceInput(
+                evidence_type=EvidenceType.TOOL_RESULT,
+                summary=f"Risk model scored {SCORE}.",
+                confidence=0.95,
+            )
         )
         return {"score": SCORE}
 
@@ -180,11 +192,15 @@ def review_graph(runtime: XAIRuntime):
         assert run is not None
         evidence_ids = [item.id for item in run.evidence]
         await runtime.record_decision(
-            "REVIEW",
-            decision_type=DecisionType.ROUTING,
-            candidate_actions=["APPROVE", "REVIEW"],
-            evidence_ids=evidence_ids,
-            factors=[DecisionFactor(name="score", value=state["score"], evidence_ids=evidence_ids)],
+            DecisionInput(
+                selected_action="REVIEW",
+                decision_type=DecisionType.ROUTING,
+                candidate_actions=["APPROVE", "REVIEW"],
+                evidence_ids=evidence_ids,
+                factors=[
+                    DecisionFactor(name="score", value=state["score"], evidence_ids=evidence_ids)
+                ],
+            )
         )
         return {"route": "REVIEW"}
 
@@ -198,7 +214,7 @@ def review_graph(runtime: XAIRuntime):
 
 
 async def check_recording() -> None:
-    from agxai import Audience, PolicyProvider, XAIRuntime
+    from agxai import Audience, ExplanationRequest, PolicyProvider, XAIRuntime
 
     runtime = XAIRuntime(application_id="verify-setup", tenant_id="local", graph_id="review")
     graph = runtime.instrument(review_graph(runtime))
@@ -215,14 +231,18 @@ async def check_recording() -> None:
         f"{len(run.evidence)} evidence, {len(run.decisions)} decision",
     )
 
-    auditor = await runtime.explain_decision(run.decisions[0], audience=Audience.AUDITOR, run=run)
+    auditor = await runtime.explain_decision(
+        ExplanationRequest(decision=run.decisions[0], audience=Audience.AUDITOR), run=run
+    )
     report(
         bool(auditor.contributing_factors and auditor.supporting_evidence),
         f"auditor explanation: {auditor.summary}",
     )
 
     runtime.register(PolicyProvider, end_user_policy())
-    customer = await runtime.explain_decision(run.decisions[0], audience=Audience.END_USER, run=run)
+    customer = await runtime.explain_decision(
+        ExplanationRequest(decision=run.decisions[0], audience=Audience.END_USER), run=run
+    )
     report(
         not customer.contributing_factors
         and not customer.supporting_evidence

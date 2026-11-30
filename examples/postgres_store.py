@@ -29,8 +29,10 @@ from typing import TYPE_CHECKING, Any, ClassVar, TypedDict, cast
 from langgraph.graph import END, START, StateGraph
 
 from agxai import (
+    EvidenceInput,
     EvidenceType,
     Execution,
+    ProvenanceInput,
     ProvenanceLink,
     ProvenanceStore,
     StoreFilter,
@@ -277,10 +279,17 @@ async def main() -> None:
 
     async def score_risk(state: Review) -> Review:
         evidence = await runtime.record_evidence(
-            EvidenceType.TOOL_RESULT, summary="Fraud model scored the transaction 0.91."
+            EvidenceInput(
+                evidence_type=EvidenceType.TOOL_RESULT,
+                summary="Fraud model scored the transaction 0.91.",
+            )
         )
         await runtime.record_provenance(
-            f"transactions://{state['transaction_id']}", evidence.id, "DERIVED_FROM"
+            ProvenanceInput(
+                source_id=f"transactions://{state['transaction_id']}",
+                target_id=evidence.id,
+                relation="DERIVED_FROM",
+            )
         )
         return {"risk_score": 0.91}
 

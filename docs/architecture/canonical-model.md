@@ -99,8 +99,9 @@ graph.
 
 When you upgrade:
 
-- A 1.x release reads every record written by the same or an earlier 1.x
-  release.
+- A release reads every record written by the same or an earlier release
+  that shares its `schema_version`. 1.x and 2.x both write `schema_version`
+  "2.0.0", so 2.x reads records written by 1.x.
 - Models reject fields they do not know, so a record written by a newer
   release can fail validation in an older one. Upgrade the services that read
   records before, or together with, the services that write them.

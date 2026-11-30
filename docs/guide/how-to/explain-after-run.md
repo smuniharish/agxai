@@ -14,7 +14,9 @@ with runtime.collect_runs() as runs:
     result = await graph.ainvoke({"amount": 9200.0})
 (run,) = runs
 
-explanation = await runtime.explain_decision(run.decisions[-1], audience=Audience.AUDITOR, run=run)
+explanation = await runtime.explain_decision(
+    ExplanationRequest(decision=run.decisions[-1], audience=Audience.AUDITOR), run=run
+)
 ```
 
 Collection follows the async context:
@@ -40,11 +42,16 @@ finish the run yourself, and pass it explicitly:
 
 ```python
 run = await runtime.start_run({"metadata": {"trace_id": "job-42"}})
-score = await runtime.record_evidence(EvidenceType.TOOL_RESULT, summary="Score 0.91.", run=run)
-decision = await runtime.record_decision("HUMAN_REVIEW", evidence_ids=[score.id], run=run)
+score = await runtime.record_evidence(
+    EvidenceInput(evidence_type=EvidenceType.TOOL_RESULT, summary="Score 0.91."),
+    run=run,
+)
+decision = await runtime.record_decision(
+    DecisionInput(selected_action="HUMAN_REVIEW", evidence_ids=[score.id]), run=run
+)
 await runtime.finish_run(run)
 
-explanation = await runtime.explain_decision(decision, run=run)
+explanation = await runtime.explain_decision(ExplanationRequest(decision=decision), run=run)
 ```
 
 Do not combine this with an instrumented call for the same work. The

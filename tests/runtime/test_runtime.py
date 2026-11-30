@@ -47,6 +47,18 @@ from agxai.core import (
     StateTransitionEvent,
     ToolExecutionEvent,
 )
+from agxai.core.inputs import (
+    DecisionInput,
+    EvidenceInput,
+    ExplanationRequest,
+    HumanInteractionInput,
+    MemoryInput,
+    NodeExecutionInput,
+    ProvenanceInput,
+    RetrievalInput,
+    StateDeltaInput,
+    ToolExecutionInput,
+)
 from agxai.observability import NoOpObservability
 from agxai.policy import REDACTED
 from agxai.runtime import runtime as runtime_module
@@ -114,7 +126,9 @@ def test_context_from_config_applies_overrides_and_sanitizes_metadata() -> None:
 async def test_run_lifecycle_records_ordered_events_and_final_status() -> None:
     runtime = make_runtime()
     run = await runtime.start_run()
-    await runtime.record_state_delta("node", {"a": 1}, {"a": 2}, run=run)
+    await runtime.record_state_delta(
+        StateDeltaInput(node_id="node", before={"a": 1}, after={"a": 2}), run=run
+    )
     await runtime.finish_run(run)
 
     records = await stored(runtime, run_id=run.run_id)
@@ -214,11 +228,13 @@ async def test_records_made_after_a_run_finishes_keep_the_stored_execution_curre
     registry.register(ProvenanceStore, store)
     runtime = XAIRuntime(registry=registry)
     run = await runtime.start_run()
-    await runtime.record_tool("search", run=run)
+    await runtime.record_tool(ToolExecutionInput(tool_name="search"), run=run)
     await runtime.finish_run(run, interrupts=[RunInterrupt(id="i-1", value="approve?")])
 
     assert store.execution_writes == 2
-    approval = await runtime.record_human_interaction("approval", actor_reference="lead", run=run)
+    approval = await runtime.record_human_interaction(
+        HumanInteractionInput(interaction_type="approval", actor_reference="lead"), run=run
+    )
 
     assert store.execution_writes == 3
     (saved,) = await executions(runtime)
@@ -249,10 +265,12 @@ async def test_capture_modes_select_changes(mode, fields, expected) -> None:
     run = await runtime.start_run()
 
     transition = await runtime.record_state_delta(
-        "node",
-        {"changed": 1, "same": "x", "removed": 3, "password": "a"},
-        {"changed": 2, "same": "x", "password": "b", "added": "new"},
-        metadata={"step": 1},
+        StateDeltaInput(
+            node_id="node",
+            before={"changed": 1, "same": "x", "removed": 3, "password": "a"},
+            after={"changed": 2, "same": "x", "password": "b", "added": "new"},
+            metadata={"step": 1},
+        ),
         run=run,
     )
 
@@ -266,10 +284,28 @@ async def test_no_transition_is_recorded_when_nothing_is_selected() -> None:
     runtime = make_runtime()
     run = await runtime.start_run()
 
-    assert await runtime.record_state_delta("node", {"a": 1}, {"a": 1}, run=run) is None
-    assert await runtime.record_state_delta("node", None, None, run=run) is None
-    assert await make_runtime(capture_state="none").record_state_delta("n", {}, {"a": 1}) is None
-    assert await runtime.record_state_delta("node", {}, {"a": 1}) is None
+    assert (
+        await runtime.record_state_delta(
+            StateDeltaInput(node_id="node", before={"a": 1}, after={"a": 1}), run=run
+        )
+        is None
+    )
+    assert (
+        await runtime.record_state_delta(
+            StateDeltaInput(node_id="node", before=None, after=None), run=run
+        )
+        is None
+    )
+    assert (
+        await make_runtime(capture_state="none").record_state_delta(
+            StateDeltaInput(node_id="n", before={}, after={"a": 1})
+        )
+        is None
+    )
+    assert (
+        await runtime.record_state_delta(StateDeltaInput(node_id="node", before={}, after={"a": 1}))
+        is None
+    )
     assert run.execution.state_transitions == []
 
 
@@ -287,10 +323,14 @@ async def test_unequal_raw_values_with_equal_captures_are_not_changes() -> None:
     run = await runtime.start_run()
 
     nan_change = await runtime.record_state_delta(
-        "node", {"value": float("nan")}, {"value": float("nan")}, run=run
+        StateDeltaInput(
+            node_id="node", before={"value": float("nan")}, after={"value": float("nan")}
+        ),
+        run=run,
     )
     opaque_change = await runtime.record_state_delta(
-        "node", {"value": Opaque()}, {"value": Opaque()}, run=run
+        StateDeltaInput(node_id="node", before={"value": Opaque()}, after={"value": Opaque()}),
+        run=run,
     )
 
     assert nan_change is None
@@ -307,7 +347,10 @@ async def test_custom_capture_uses_the_callable_and_honors_failure_modes() -> No
     )
     run = await runtime.start_run()
     transition = await runtime.record_state_delta(
-        "n", {"score": 1, "ssn": "x"}, {"score": 2, "ssn": "y"}, run=run
+        StateDeltaInput(
+            node_id="n", before={"score": 1, "ssn": "x"}, after={"score": 2, "ssn": "y"}
+        ),
+        run=run,
     )
     assert transition is not None
     assert [(c.path, c.before, c.after) for c in transition.changes] == [("score", 1, 2)]
@@ -319,7 +362,12 @@ async def test_custom_capture_uses_the_callable_and_honors_failure_modes() -> No
         config=XAIConfig(capture_state=CaptureMode.CUSTOM), custom_state_capture=broken
     )
     open_run = await open_runtime.start_run()
-    assert await open_runtime.record_state_delta("n", {}, {}, run=open_run) is None
+    assert (
+        await open_runtime.record_state_delta(
+            StateDeltaInput(node_id="n", before={}, after={}), run=open_run
+        )
+        is None
+    )
     assert isinstance(open_runtime.errors[-1], KeyError)
 
     closed_runtime = XAIRuntime(
@@ -328,11 +376,15 @@ async def test_custom_capture_uses_the_callable_and_honors_failure_modes() -> No
     )
     closed_run = await closed_runtime.start_run()
     with pytest.raises(XAIInstrumentationError, match="KeyError"):
-        await closed_runtime.record_state_delta("n", {}, {}, run=closed_run)
+        await closed_runtime.record_state_delta(
+            StateDeltaInput(node_id="n", before={}, after={}), run=closed_run
+        )
 
     closed_runtime.custom_state_capture = None
     with pytest.raises(ValueError, match="custom_state_capture"):
-        await closed_runtime.record_state_delta("n", {}, {}, run=closed_run)
+        await closed_runtime.record_state_delta(
+            StateDeltaInput(node_id="n", before={}, after={}), run=closed_run
+        )
 
 
 async def test_recording_apis_build_canonical_artifacts() -> None:
@@ -342,38 +394,54 @@ async def test_recording_apis_build_canonical_artifacts() -> None:
     started = datetime.now(UTC)
 
     evidence = await runtime.record_evidence(
-        "tool_result",
-        summary="score",
-        content_reference="fraud://1",
-        source=SourceReference(source_id="fraud", source_type="service"),
-        confidence=0.9,
-        quality=0.8,
-        metadata={"token": "t"},
+        EvidenceInput(
+            evidence_type="tool_result",
+            summary="score",
+            content_reference="fraud://1",
+            source=SourceReference(source_id="fraud", source_type="service"),
+            confidence=0.9,
+            quality=0.8,
+            metadata={"token": "t"},
+        ),
         run=run,
     )
     decision = await runtime.record_decision(
-        "HUMAN_REVIEW",
-        decision_type="routing",
-        candidate_actions=["AUTO", "HUMAN_REVIEW"],
-        evidence_ids=[evidence.id],
-        provenance_ids=[evidence.id],
-        factors=[DecisionFactor(name="risk", value=0.9)],
-        policy_references=["policy-7"],
-        confidence=0.8,
-        uncertainty=0.1,
+        DecisionInput(
+            selected_action="HUMAN_REVIEW",
+            decision_type="routing",
+            candidate_actions=["AUTO", "HUMAN_REVIEW"],
+            evidence_ids=[evidence.id],
+            provenance_ids=[evidence.id],
+            factors=[DecisionFactor(name="risk", value=0.9)],
+            policy_references=["policy-7"],
+            confidence=0.8,
+            uncertainty=0.1,
+        ),
         run=run,
     )
-    tool = await runtime.record_tool("search", status=ToolStatus.TIMED_OUT, latency_ms=3, run=run)
-    retrieval = await runtime.record_retrieval(
-        "docs", documents=[RetrievedDocument(document_id="d1")], reranker="bm25", run=run
+    tool = await runtime.record_tool(
+        ToolExecutionInput(tool_name="search", status=ToolStatus.TIMED_OUT, latency_ms=3), run=run
     )
-    memory = await runtime.record_memory("m1", MemoryOperation.READ, namespace="users", run=run)
-    link = await runtime.record_provenance("raw", evidence.id, "DERIVED_FROM", run=run)
+    retrieval = await runtime.record_retrieval(
+        RetrievalInput(
+            retriever_id="docs", documents=[RetrievedDocument(document_id="d1")], reranker="bm25"
+        ),
+        run=run,
+    )
+    memory = await runtime.record_memory(
+        MemoryInput(memory_id="m1", operation=MemoryOperation.READ, namespace="users"), run=run
+    )
+    link = await runtime.record_provenance(
+        ProvenanceInput(source_id="raw", target_id=evidence.id, relation="DERIVED_FROM"), run=run
+    )
     node = await runtime.record_node(
-        "node", status=ExecutionStatus.COMPLETED, started_at=started, attempt=2, run=run
+        NodeExecutionInput(
+            node_id="node", status=ExecutionStatus.COMPLETED, started_at=started, attempt=2
+        ),
+        run=run,
     )
     interaction = await runtime.record_human_interaction(
-        "approval", actor_reference="reviewer-1", run=run
+        HumanInteractionInput(interaction_type="approval", actor_reference="reviewer-1"), run=run
     )
 
     assert evidence.quality == 0.8
@@ -400,23 +468,31 @@ async def test_nested_values_supplied_by_the_caller_are_redacted() -> None:
     run = await runtime.start_run()
 
     evidence = await runtime.record_evidence(
-        "tool_result",
-        source=SourceReference(
-            source_id="crm", source_type="api", metadata={"authorization": "Bearer x"}
+        EvidenceInput(
+            evidence_type="tool_result",
+            source=SourceReference(
+                source_id="crm", source_type="api", metadata={"authorization": "Bearer x"}
+            ),
         ),
         run=run,
     )
     decision = await runtime.record_decision(
-        "ESCALATE",
-        factors=[
-            DecisionFactor(name="api_key", value="sk-live"),
-            DecisionFactor(name="limits", value={"token": "t", "max": 3}, metadata={"dsn": "pg"}),
-        ],
+        DecisionInput(
+            selected_action="ESCALATE",
+            factors=[
+                DecisionFactor(name="api_key", value="sk-live"),
+                DecisionFactor(
+                    name="limits", value={"token": "t", "max": 3}, metadata={"dsn": "pg"}
+                ),
+            ],
+        ),
         run=run,
     )
     retrieval = await runtime.record_retrieval(
-        "kb",
-        documents=[RetrievedDocument(document_id="d1", metadata={"cookie": "c", "lang": "en"})],
+        RetrievalInput(
+            retriever_id="kb",
+            documents=[RetrievedDocument(document_id="d1", metadata={"cookie": "c", "lang": "en"})],
+        ),
         run=run,
     )
 
@@ -433,10 +509,12 @@ async def test_recording_requires_a_run() -> None:
     runtime = make_runtime()
 
     with pytest.raises(RuntimeError, match="no active run"):
-        await runtime.record_evidence("rule")
+        await runtime.record_evidence(EvidenceInput(evidence_type="rule"))
     with pytest.raises(RuntimeError, match="no active run"):
         await runtime.record_node(
-            "n", status=ExecutionStatus.COMPLETED, started_at=datetime.now(UTC)
+            NodeExecutionInput(
+                node_id="n", status=ExecutionStatus.COMPLETED, started_at=datetime.now(UTC)
+            )
         )
 
 
@@ -626,7 +704,8 @@ async def test_free_text_capture_and_exception_messages_are_sanitized() -> None:
     run = await runtime.start_run()
 
     evidence = await runtime.record_evidence(
-        "rule", summary="Authorization: Bearer CAPTURE_SECRET_123", run=run
+        EvidenceInput(evidence_type="rule", summary="Authorization: Bearer CAPTURE_SECRET_123"),
+        run=run,
     )
     await runtime.finish_run(run, ValueError("password=EXCEPTION_SECRET_123"))
 
@@ -651,7 +730,12 @@ async def test_capture_policy_can_drop_events() -> None:
     runtime.register(ObservabilityProvider, observer)
     run = await runtime.start_run()
 
-    assert await runtime.record_state_delta("n", {"a": 1}, {"a": 2}, run=run) is not None
+    assert (
+        await runtime.record_state_delta(
+            StateDeltaInput(node_id="n", before={"a": 1}, after={"a": 2}), run=run
+        )
+        is not None
+    )
     await runtime.finish_run(run)
 
     assert run.execution.state_transitions == []
@@ -672,7 +756,7 @@ async def test_events_whose_capture_policy_fails_are_not_captured() -> None:
     runtime.register(CapturePolicy, BrokenPolicy())
     run = await runtime.start_run()
 
-    await runtime.record_tool("search", run=run)
+    await runtime.record_tool(ToolExecutionInput(tool_name="search"), run=run)
 
     assert run.execution.tools == []
     assert await stored(runtime, item_type=ToolExecutionEvent) == []
@@ -722,7 +806,9 @@ async def test_error_history_is_bounded() -> None:
     run = await runtime.start_run()
 
     for _ in range(120):
-        await runtime.record_provenance("a", "b", "r", run=run)
+        await runtime.record_provenance(
+            ProvenanceInput(source_id="a", target_id="b", relation="r"), run=run
+        )
 
     assert len(runtime.errors) == 100
 
@@ -756,21 +842,27 @@ async def test_strict_mode_requires_sinks_and_plugins() -> None:
     run = await runtime.start_run()
 
     with pytest.raises(XAIInstrumentationError, match="plugin"):
-        await runtime.record_evidence("rule", run=run)
+        await runtime.record_evidence(EvidenceInput(evidence_type="rule"), run=run)
     assert run.artifacts == []
 
     runtime.plugins.add(RecordingPlugin())
-    assert await runtime.record_evidence("rule", run=run)
+    assert await runtime.record_evidence(EvidenceInput(evidence_type="rule"), run=run)
 
     runtime.registry.remove(ProvenanceStore)
     with pytest.raises(XAIInstrumentationError, match="provenance store"):
-        await runtime.record_provenance("a", "b", "r", run=run)
+        await runtime.record_provenance(
+            ProvenanceInput(source_id="a", target_id="b", relation="r"), run=run
+        )
     runtime.register(ObservabilityProvider, RecordingObservability())
     with pytest.raises(XAIInstrumentationError, match="provenance store"):
-        await runtime.record_provenance("a", "b", "r", run=run)
+        await runtime.record_provenance(
+            ProvenanceInput(source_id="a", target_id="b", relation="r"), run=run
+        )
     runtime.registry.remove(ObservabilityProvider)
     with pytest.raises(XAIInstrumentationError, match="provenance store"):
-        await runtime.record_provenance("a", "b", "r", run=run)
+        await runtime.record_provenance(
+            ProvenanceInput(source_id="a", target_id="b", relation="r"), run=run
+        )
 
     lenient = make_runtime()
     lenient.registry.remove(ProvenanceStore)
@@ -990,9 +1082,12 @@ async def test_llm_gate_fails_fast_before_any_policy_or_model_work() -> None:
     assert evaluated == []
 
 
+@pytest.mark.parametrize("mode", ["fail_open", "fail_closed", "strict"])
 @pytest.mark.parametrize("failing", ["policy", "attribution", "engine"])
-async def test_explain_never_returns_an_unfiltered_or_partial_explanation(failing: str) -> None:
-    runtime = make_runtime()
+async def test_explain_never_returns_an_unfiltered_or_partial_explanation(
+    failing: str, mode: str
+) -> None:
+    runtime = make_runtime(failure_mode=mode)
 
     class Broken(PolicyProvider, AttributionEngine, ExplanationEngine):
         async def evaluate(self, context, action):
@@ -1011,7 +1106,7 @@ async def test_explain_never_returns_an_unfiltered_or_partial_explanation(failin
     }[failing]
     runtime.register(capability, Broken())
 
-    with pytest.raises(XAIInstrumentationError, match=r"see XAIRuntime\.errors"):
+    with pytest.raises(XAIInstrumentationError):
         await runtime.explain(explanation_context())
     assert isinstance(runtime.errors[-1], ConnectionError)
 
@@ -1019,18 +1114,26 @@ async def test_explain_never_returns_an_unfiltered_or_partial_explanation(failin
 async def test_explain_decision_uses_the_run_and_its_referenced_evidence() -> None:
     runtime = make_runtime()
     run = await runtime.start_run()
-    used = await runtime.record_evidence("tool_result", summary="used", run=run)
-    await runtime.record_evidence("tool_result", summary="unrelated", run=run)
+    used = await runtime.record_evidence(
+        EvidenceInput(evidence_type="tool_result", summary="used"), run=run
+    )
+    await runtime.record_evidence(
+        EvidenceInput(evidence_type="tool_result", summary="unrelated"), run=run
+    )
     decision = await runtime.record_decision(
-        "APPROVE",
-        decision_type="approval",
-        factors=[DecisionFactor(name="score", value=1, evidence_ids=[used.id])],
+        DecisionInput(
+            selected_action="APPROVE",
+            decision_type="approval",
+            factors=[DecisionFactor(name="score", value=1, evidence_ids=[used.id])],
+        ),
         run=run,
     )
-    unreferenced = await runtime.record_decision("ESCALATE", run=run)
+    unreferenced = await runtime.record_decision(DecisionInput(selected_action="ESCALATE"), run=run)
 
-    explanation = await runtime.explain_decision(decision, audience="end_user", run=run)
-    fallback = await runtime.explain_decision(unreferenced, run=run)
+    explanation = await runtime.explain_decision(
+        ExplanationRequest(decision=decision, audience="end_user"), run=run
+    )
+    fallback = await runtime.explain_decision(ExplanationRequest(decision=unreferenced), run=run)
 
     assert explanation.audience == "end_user"
     assert explanation.summary == "The approval decision selected 'APPROVE'."
@@ -1042,7 +1145,7 @@ async def test_explain_decision_uses_the_run_and_its_referenced_evidence() -> No
 
     other = await runtime.start_run()
     with pytest.raises(ValueError, match="does not belong"):
-        await runtime.explain_decision(decision, run=other)
+        await runtime.explain_decision(ExplanationRequest(decision=decision), run=other)
 
 
 async def test_runtime_rejects_foreign_forged_and_reassigned_runs() -> None:
@@ -1168,7 +1271,7 @@ async def test_concurrent_close_waits_for_inflight_emission_and_rejects_new_work
 
     assert observer.flushed == observer.closed == 1
     with pytest.raises(RuntimeError, match="closed"):
-        await runtime.record_evidence("rule", run=run)
+        await runtime.record_evidence(EvidenceInput(evidence_type="rule"), run=run)
 
 
 async def test_repeated_close_cancellation_still_finishes_cleanup() -> None:
@@ -1286,7 +1389,9 @@ async def test_slow_operations_time_out_and_concurrency_is_bounded() -> None:
     bounded_run = await bounded.start_run()
     await bounded._slots.acquire()
     try:
-        await bounded.record_provenance("a", "b", "r", run=bounded_run)
+        await bounded.record_provenance(
+            ProvenanceInput(source_id="a", target_id="b", relation="r"), run=bounded_run
+        )
     finally:
         bounded._slots.release()
     assert any("instrumentation slot" in str(error) for error in bounded.errors)
@@ -1518,7 +1623,9 @@ async def test_delta_capture_records_exactly_the_changed_keys(before, update) ->
     run = await runtime.start_run()
     after = {**before, **update}
 
-    transition = await runtime.record_state_delta("node", before, after, run=run)
+    transition = await runtime.record_state_delta(
+        StateDeltaInput(node_id="node", before=before, after=after), run=run
+    )
 
     changed = {key for key in after if before.get(key) != after[key]}
     recorded = set() if transition is None else {change.path for change in transition.changes}
@@ -1546,10 +1653,15 @@ async def test_event_sequences_stay_contiguous_under_concurrent_recording(
     run = await runtime.start_run()
 
     def record_in_thread(index: int) -> None:
-        runtime.run_sync(runtime.record_tool(f"thread-{index}", run=run))
+        runtime.run_sync(
+            runtime.record_tool(ToolExecutionInput(tool_name=f"thread-{index}"), run=run)
+        )
 
     await asyncio.gather(
-        *(runtime.record_tool(f"task-{index}", run=run) for index in range(async_records)),
+        *(
+            runtime.record_tool(ToolExecutionInput(tool_name=f"task-{index}"), run=run)
+            for index in range(async_records)
+        ),
         *(asyncio.to_thread(record_in_thread, index) for index in range(thread_records)),
     )
     await runtime.finish_run(run)
@@ -1572,7 +1684,9 @@ async def test_selective_capture_records_only_changed_named_fields(before, updat
     run = await runtime.start_run()
     after = {**before, **update}
 
-    transition = await runtime.record_state_delta("node", before, after, run=run)
+    transition = await runtime.record_state_delta(
+        StateDeltaInput(node_id="node", before=before, after=after), run=run
+    )
 
     expected = {
         key for key in after if key in fields and key != "token" and before.get(key) != after[key]
@@ -1593,7 +1707,9 @@ async def test_custom_capture_records_what_the_selector_returns_when_it_changed(
     )
     run = await runtime.start_run()
 
-    transition = await runtime.record_state_delta("node", before, after, run=run)
+    transition = await runtime.record_state_delta(
+        StateDeltaInput(node_id="node", before=before, after=after), run=run
+    )
 
     selected = select(before, after)
     expected = {
@@ -1664,7 +1780,10 @@ async def test_strict_mode_accepts_events_delivered_to_an_observer_without_a_sto
     runtime.register(ObservabilityProvider, observer)
 
     await runtime.record_node(
-        "node", status=ExecutionStatus.COMPLETED, started_at=datetime.now(UTC), run=run
+        NodeExecutionInput(
+            node_id="node", status=ExecutionStatus.COMPLETED, started_at=datetime.now(UTC)
+        ),
+        run=run,
     )
 
     assert [type(event) for event in observer.events] == [NodeExecutionEvent]

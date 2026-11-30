@@ -21,10 +21,13 @@ from _shared import chat_model
 from agxai import (
     Audience,
     DecisionFactor,
+    DecisionInput,
     DecisionType,
+    EvidenceInput,
     EvidenceType,
     ExplanationContext,
     ExplanationEngine,
+    ExplanationRequest,
     LLMExplanationEngine,
     PolicyAction,
     PolicyDecision,
@@ -67,28 +70,38 @@ class AudienceScopedPolicy(PolicyProvider):
 async def record_underwriting_decision(runtime: XAIRuntime):
     run = await runtime.start_run()
     bureau = await runtime.record_evidence(
-        EvidenceType.TOOL_RESULT,
-        summary="Credit bureau score 612 (subprime band).",
-        content_reference="credit-bureau://reports/9931",
-        confidence=0.95,
+        EvidenceInput(
+            evidence_type=EvidenceType.TOOL_RESULT,
+            summary="Credit bureau score 612 (subprime band).",
+            content_reference="credit-bureau://reports/9931",
+            confidence=0.95,
+        ),
         run=run,
     )
     rule = await runtime.record_evidence(
-        EvidenceType.POLICY,
-        summary="Underwriting policy requires manual review below a 650 score.",
-        content_reference="policy://underwriting/manual-review",
-        confidence=1.0,
+        EvidenceInput(
+            evidence_type=EvidenceType.POLICY,
+            summary="Underwriting policy requires manual review below a 650 score.",
+            content_reference="policy://underwriting/manual-review",
+            confidence=1.0,
+        ),
         run=run,
     )
     decision = await runtime.record_decision(
-        "MANUAL_REVIEW",
-        decision_type=DecisionType.ROUTING,
-        candidate_actions=["AUTO_APPROVE", "MANUAL_REVIEW", "AUTO_DECLINE"],
-        evidence_ids=[bureau.id, rule.id],
-        factors=[
-            DecisionFactor(name="credit_score", value=612, weight=0.7, evidence_ids=[bureau.id]),
-            DecisionFactor(name="review_threshold", value=650, weight=0.3, evidence_ids=[rule.id]),
-        ],
+        DecisionInput(
+            selected_action="MANUAL_REVIEW",
+            decision_type=DecisionType.ROUTING,
+            candidate_actions=["AUTO_APPROVE", "MANUAL_REVIEW", "AUTO_DECLINE"],
+            evidence_ids=[bureau.id, rule.id],
+            factors=[
+                DecisionFactor(
+                    name="credit_score", value=612, weight=0.7, evidence_ids=[bureau.id]
+                ),
+                DecisionFactor(
+                    name="review_threshold", value=650, weight=0.3, evidence_ids=[rule.id]
+                ),
+            ],
+        ),
         run=run,
     )
     await runtime.finish_run(run)
@@ -118,7 +131,7 @@ async def main() -> None:
                     runtime.register(ExplanationEngine, engine)
                     started = time.perf_counter()
                     explanation = await runtime.explain_decision(
-                        decision, audience=audience, run=run
+                        ExplanationRequest(decision=decision, audience=audience), run=run
                     )
                     elapsed = time.perf_counter() - started
                     withheld = policy_name == "audience-scoped" and audience in RESTRICTED

@@ -21,6 +21,7 @@ from agxai import (
     XAIRuntime,
 )
 from agxai.core import ExplanationEngine
+from agxai.core.inputs import DecisionInput, ExplanationRequest
 
 pytestmark = pytest.mark.live
 
@@ -44,13 +45,17 @@ async def test_llm_explanation_is_grounded_in_the_recorded_decision() -> None:
         runtime.register(ExplanationEngine, LLMExplanationEngine(model, enabled=True, timeout=60))
         run = await runtime.start_run()
         decision = await runtime.record_decision(
-            "HUMAN_REVIEW",
-            decision_type="routing",
-            factors=[DecisionFactor(name="fraud_risk_score", value=0.91)],
+            DecisionInput(
+                selected_action="HUMAN_REVIEW",
+                decision_type="routing",
+                factors=[DecisionFactor(name="fraud_risk_score", value=0.91)],
+            ),
             run=run,
         )
 
-        explanation = await runtime.explain_decision(decision, audience="end_user", run=run)
+        explanation = await runtime.explain_decision(
+            ExplanationRequest(decision=decision, audience="end_user"), run=run
+        )
 
     rendered = f"{explanation.summary} {' '.join(explanation.reasons)}".lower()
     assert explanation.metadata == {"engine": "llm", "validated": True}
