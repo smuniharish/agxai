@@ -5,10 +5,21 @@ owns every generated field of the persisted entity it builds from it — the
 ``id``, ``timestamp``, ``context``, and event sequence — so a caller cannot
 spoof them. Request models are frozen, reject unknown fields, and reject
 non-finite floats. Validation uses Pydantic's default (lax) mode, so enum
-values may be passed as their strings and numeric strings are coerced.
+values may be passed as their strings, numeric strings are coerced, and any
+sequence is accepted for a tuple field.
 
-``metadata`` accepts arbitrary values; the runtime converts it to sanitized
-JSON before anything is stored, emitted, or dispatched to plugins.
+Immutability is shallow and deliberate. Fields cannot be reassigned, and
+collection fields are tuples copied from the caller's sequence, so a validated
+request cannot later fail its own validation. Nested canonical models
+(`DecisionFactor`, `RetrievedDocument`, `SourceReference`, `Decision`) are the
+instances the caller passed; they validate attribute assignment but are not
+frozen. ``metadata`` is a new top-level dict whose values are the caller's
+objects, and `StateDeltaInput` states are framework values held by reference.
+
+The runtime does not trust any of these to stay unchanged: when an operation
+is called, it builds the record from a re-validated, sanitized deep copy. A
+record never shares a mutable object with its request, and later changes to
+the request or to objects the caller still holds do not reach recorded data.
 """
 
 from __future__ import annotations
@@ -70,11 +81,11 @@ class DecisionInput(InputModel):
 
     selected_action: Name
     decision_type: DecisionType | Name = DecisionType.CUSTOM
-    candidate_actions: list[Name] = Field(default_factory=list)
-    evidence_ids: list[UUID] = Field(default_factory=list)
-    provenance_ids: list[UUID] = Field(default_factory=list)
-    factors: list[DecisionFactor] = Field(default_factory=list)
-    policy_references: list[str] = Field(default_factory=list)
+    candidate_actions: tuple[Name, ...] = ()
+    evidence_ids: tuple[UUID, ...] = ()
+    provenance_ids: tuple[UUID, ...] = ()
+    factors: tuple[DecisionFactor, ...] = ()
+    policy_references: tuple[str, ...] = ()
     confidence: Score | None = None
     uncertainty: Score | None = None
 
@@ -101,7 +112,7 @@ class RetrievalInput(InputModel):
     """One retriever call and the documents it returned; see `XAIRuntime.record_retrieval`."""
 
     retriever_id: Name
-    documents: list[RetrievedDocument] = Field(default_factory=list)
+    documents: tuple[RetrievedDocument, ...] = ()
     query_reference: str | None = None
     reranker: str | None = None
 

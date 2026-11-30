@@ -58,14 +58,16 @@ Instrumentation and runs:
 Every method is a coroutine that takes exactly one request model, plus an
 optional keyword-only `run=` (default: `current_run`), and returns the record it
 created. Request models are frozen Pydantic models that reject unknown fields and
-non-finite numbers; the runtime generates the record's `id`, `timestamp`, and
-`context`, so callers cannot supply them. All request models are importable from
-`agxai`.
+non-finite numbers; collection fields accept any sequence and store a tuple. The
+runtime generates the record's `id`, `timestamp`, and `context`, so callers
+cannot supply them, and builds the record from a sanitized deep copy, so
+changing a request or its nested objects afterwards never changes a record. All
+request models are importable from `agxai`.
 
 | Method | Request model fields | Records |
 | --- | --- | --- |
 | `record_evidence(EvidenceInput)` | `evidence_type`, `summary`, `content_reference`, `source`, `confidence`, `quality`, `metadata` | `Evidence` the application relied on. `confidence` and `quality` are 0 to 1. |
-| `record_decision(DecisionInput)` | `selected_action`, `decision_type`, `candidate_actions`, `evidence_ids`, `provenance_ids`, `factors`, `policy_references`, `confidence`, `uncertainty`, `metadata` | A `Decision`. `factors` is a list of `DecisionFactor(name, value, weight=None, evidence_ids=[])`. Non-empty `candidate_actions` must include `selected_action`. |
+| `record_decision(DecisionInput)` | `selected_action`, `decision_type`, `candidate_actions`, `evidence_ids`, `provenance_ids`, `factors`, `policy_references`, `confidence`, `uncertainty`, `metadata` | A `Decision`. `factors` is a sequence of `DecisionFactor(name, value, weight=None, evidence_ids=[])`. Non-empty `candidate_actions` must include `selected_action`. |
 | `record_provenance(ProvenanceInput)` | `source_id`, `target_id`, `relation`, `metadata` | A `ProvenanceLink`: the target was derived from, supported by, or produced by the source. |
 | `record_human_interaction(HumanInteractionInput)` | `interaction_type`, `actor_reference`, `request_reference`, `response_reference`, `metadata` | An approval, rejection, edit, interrupt, or resume. Works after the run finished. |
 | `record_memory(MemoryInput)` | `memory_id`, `operation`, `namespace`, `content_reference`, `private=True`, `metadata` | A long-term memory read or write, by reference. |
@@ -74,7 +76,7 @@ non-finite numbers; the runtime generates the record's `id`, `timestamp`, and
 | `record_node(NodeExecutionInput)` | `node_id`, `status`, `started_at`, `ended_at`, `attempt`, `parent_node_id`, `metadata` | A node execution, for manual runs. |
 | `record_state_delta(StateDeltaInput)` | `node_id`, `before`, `after`, `metadata` | A state change, filtered by the capture mode, for manual runs. |
 | `record_checkpoint(CheckpointInput)` | `checkpoint_id`, `parent_checkpoint_id`, `restored`, `metadata` | A checkpoint link, for manual runs or with `capture_checkpoints=False`. |
-| `record_artifact(artifact)` | an existing model | Deliver an `AttributionResult`, `Explanation`, or `PolicyDecision` to plugins. |
+| `record_artifact(artifact)` | an `AttributionResult`, `Explanation`, or `PolicyDecision` from this run | Keep a sanitized copy on the run and deliver it to plugins. The only method that takes a canonical model: these records are already complete. Raises `TypeError` for evidence, decisions, or memory, which have their own methods. |
 
 Explaining:
 

@@ -36,6 +36,19 @@ contain no runtime-generated fields (`id`, `timestamp`, `context`). A
 non-empty `candidate_actions` must now include `selected_action`. Stored
 records and their `schema_version` are unchanged.
 
+- Collection fields on request models (`candidate_actions`, `evidence_ids`,
+  `provenance_ids`, `factors`, `policy_references`, and `documents`) are
+  tuples. Any sequence is still accepted and is copied, so mutating the
+  caller's list or the request no longer changes what is recorded. Records are
+  built from a sanitized deep copy of the request at call time.
+- `record_artifact` accepts only `AttributionResult`, `Explanation`, and
+  `PolicyDecision`, and raises `TypeError` for evidence, decisions, and memory
+  references, which must go through their `record_*` methods. Previously a
+  prebuilt record with a caller-chosen `id` could be added to the run.
+- The `agxai[langsmith]` extra and `LangSmithObservability` are removed.
+  Use OpenTelemetry, which LangSmith and other backends can ingest, or
+  Langfuse.
+
 ### Changed
 
 - Enforce disclosure before model calls and on returned explanations. Model
@@ -56,8 +69,15 @@ records and their `schema_version` are unchanged.
   pass `owns_client=True` to make the adapter shut down the client.
 - Add live PyPI download badges, with country totals grouped alphabetically, to
   the README and documentation home page.
+- Raise direct dependency minimums to Pydantic 2.14.4, LangChain Core 1.8.5,
+  and LangGraph 1.2.24, and refresh the lockfile.
+
+## [1.0.3] - 2026-11-18
+
+### Changed
+
 - Raise direct dependency minimums to current stable releases and refresh the
-  lockfile.
+  lockfile for version 1.0.3.
 - Simplify public architecture diagrams and document the publication-review
   standard while retaining integration, security, and API contracts.
 - Document official upstream Agent Skills for Pydantic, the LangChain
@@ -191,6 +211,7 @@ a disclosure policy. This release describes the complete public API.
   architecture diagrams, and a link check over the built site.
 
 [Unreleased]: https://github.com/smuniharish/agxai/compare/v2.0.0...master
-[2.0.0]: https://github.com/smuniharish/agxai/compare/v1.0.2...v2.0.0
+[2.0.0]: https://github.com/smuniharish/agxai/compare/v1.0.3...v2.0.0
+[1.0.3]: https://github.com/smuniharish/agxai/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/smuniharish/agxai/releases/tag/v1.0.2
 [1.0.1]: https://github.com/smuniharish/agxai/releases/tag/v1.0.1

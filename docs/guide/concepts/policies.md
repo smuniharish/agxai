@@ -22,8 +22,9 @@ flag bypasses this boundary.
 
 Direct dispatch through a runtime's plugin manager also checks that the
 artifact matches a run issued by that runtime and applies its configured
-redaction patterns. Use `runtime.record_artifact(..., run=run)` to add the
-artifact to the run as well as dispatch it. A standalone `PluginManager`
+redaction patterns. Use `runtime.record_artifact(..., run=run)` to add an
+`AttributionResult`, `Explanation`, or `PolicyDecision` to the run as well as
+dispatch it. A standalone `PluginManager`
 sanitizes artifacts but cannot establish runtime ownership. These checks are
 not authentication: runtime owners and registered plugins are trusted code.
 

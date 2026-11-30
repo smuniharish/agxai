@@ -1070,15 +1070,31 @@ class XAIRuntime:
         await self._write(link)
         return link
 
-    async def record_artifact(
-        self, artifact: SemanticArtifact, *, run: Run | None = None
-    ) -> SemanticArtifact:
-        """Validate and sanitize a copy of an externally built semantic artifact.
+    async def record_artifact[DerivedT: AttributionResult | Explanation | PolicyDecision](
+        self, artifact: DerivedT, *, run: Run | None = None
+    ) -> DerivedT:
+        """Keep an attribution, explanation, or policy decision with its run.
+
+        These are complete canonical records produced by `attribute`,
+        `explain`, or an engine or policy, so the operation takes the model
+        itself rather than a request model. Evidence, decisions, and memory
+        are recorded with their own ``record_*`` methods, which own their IDs,
+        timestamps, and context; they are rejected here.
+
+        Returns:
+            A validated, sanitized copy, which is also delivered to plugins.
 
         Raises:
-            TypeError: If the artifact is not a supported semantic model.
+            TypeError: If the artifact is not an `AttributionResult`,
+                `Explanation`, or `PolicyDecision`.
             ValueError: If the artifact is invalid or belongs to a different run.
         """
+        if type(artifact) not in (AttributionResult, Explanation, PolicyDecision):
+            raise TypeError(
+                "record_artifact accepts an AttributionResult, Explanation, or "
+                "PolicyDecision; record evidence, decisions, and memory with "
+                "their record_* methods"
+            )
         target = self._require_run(run)
         return await self._semantic(target, artifact)
 
@@ -1385,15 +1401,6 @@ class XAIRuntime:
 
     async def _semantic(self, run: Run, artifact: ArtifactT) -> ArtifactT:
         self._require_run(run)
-        if type(artifact) not in (
-            Evidence,
-            Decision,
-            AttributionResult,
-            Explanation,
-            PolicyDecision,
-            MemoryReference,
-        ):
-            raise TypeError("artifact must be a supported semantic model")
         if not isinstance(artifact.context, ExecutionContext) or _scope(artifact.context) != _scope(
             run.execution.context
         ):

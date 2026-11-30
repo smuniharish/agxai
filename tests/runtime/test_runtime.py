@@ -11,9 +11,9 @@ from hypothesis import strategies as st
 
 from agxai import (
     AttributionEngine,
+    AttributionResult,
     CaptureMode,
     CapturePolicy,
-    Decision,
     DecisionFactor,
     Evidence,
     Execution,
@@ -41,6 +41,8 @@ from agxai import (
     XAIRuntime,
 )
 from agxai.core import (
+    AttributionContribution,
+    ExecutionContext,
     ExecutionFailedEvent,
     InterruptEvent,
     NodeExecutionEvent,
@@ -76,6 +78,12 @@ from tests.helpers import (
 
 def make_runtime(**config) -> XAIRuntime:
     return XAIRuntime(config=XAIConfig(**config), application_id="app", tenant_id="tenant")
+
+
+def policy(ctx: ExecutionContext, **fields: Any) -> PolicyDecision:
+    return PolicyDecision(
+        context=ctx, policy_id="review", action=PolicyAction.EXPOSE, allowed=True, **fields
+    )
 
 
 def test_every_capability_has_a_working_default_unless_already_registered() -> None:
@@ -521,25 +529,58 @@ async def test_recording_requires_a_run() -> None:
 async def test_record_artifact_validates_the_run() -> None:
     runtime = make_runtime()
     run = await runtime.start_run()
-    own = Evidence(evidence_type="rule", context=run.execution.context)
-    foreign = Evidence(evidence_type="rule", context=execution().context)
+    own = policy(run.execution.context)
+    foreign = policy(execution().context)
 
     captured = await runtime.record_artifact(own, run=run)
     assert captured == own
     assert captured is not own
+    assert run.artifacts == [captured]
     with pytest.raises(ValueError, match="does not match"):
         await runtime.record_artifact(foreign, run=run)
+
+
+async def test_record_artifact_rejects_records_that_have_their_own_recorders() -> None:
+    plugin = RecordingPlugin()
+    runtime = XAIRuntime(plugins=(plugin,))
+    run = await runtime.start_run()
+    genuine = await runtime.record_evidence(EvidenceInput(evidence_type="rule"), run=run)
+    decision = await runtime.record_decision(DecisionInput(selected_action="review"), run=run)
+    memory = await runtime.record_memory(
+        MemoryInput(memory_id="m", operation=MemoryOperation.READ), run=run
+    )
+    recorded = list(run.artifacts)
+
+    # Caller-built copies would bypass the runtime-owned ID, timestamp, and context.
+    for forged in (
+        genuine.model_copy(update={"summary": "forged"}),
+        decision.model_copy(update={"selected_action": "approve"}),
+        memory.model_copy(update={"memory_id": "forged"}),
+    ):
+        with pytest.raises(TypeError, match="record_\\* methods"):
+            await runtime.record_artifact(forged, run=run)  # pyrefly: ignore[bad-argument-type]
+
+    assert run.artifacts == recorded
+    assert [item.summary for item in run.evidence if item.id == genuine.id] == [None]
+    assert plugin.artifacts == recorded
 
 
 async def test_external_artifacts_are_copied_sanitized_and_scoped_to_the_full_run() -> None:
     plugin = RecordingPlugin()
     runtime = XAIRuntime(plugins=(plugin,))
     run = await runtime.start_run()
-    original = Decision(
+    original = AttributionResult(
         context=run.execution.context,
-        decision_type="routing",
-        selected_action="review",
-        factors=[DecisionFactor(name="api_key", value="FACTOR_SECRET_123")],
+        subject_id="decision",
+        method="custom",
+        contributions=[
+            AttributionContribution(
+                factor_id="score",
+                factor_type="factor",
+                score=1,
+                metadata={"api_key": "FACTOR_SECRET_123"},
+            )
+        ],
         metadata={"nested": [{"password": "NESTED_SECRET_123"}]},
     )
 
@@ -548,7 +589,7 @@ async def test_external_artifacts_are_copied_sanitized_and_scoped_to_the_full_ru
     assert captured is not original
     assert "FACTOR_SECRET_123" not in captured.model_dump_json()
     assert "NESTED_SECRET_123" not in captured.model_dump_json()
-    assert original.factors[0].value == "FACTOR_SECRET_123"
+    assert original.contributions[0].metadata["api_key"] == "FACTOR_SECRET_123"
     assert plugin.artifacts == [captured]
 
     for field in ("application_id", "tenant_id"):
@@ -636,9 +677,7 @@ async def test_spawned_plugin_task_cannot_reuse_an_expired_runtime_operation() -
     plugin = SpawningPlugin()
     runtime = XAIRuntime(plugins=(plugin,))
     run = await runtime.start_run()
-    await runtime.record_artifact(
-        Evidence(evidence_type="rule", context=run.execution.context), run=run
-    )
+    await runtime.record_artifact(policy(run.execution.context), run=run)
     assert plugin.dispatch is not None
     closing = asyncio.create_task(runtime.close())
     await plugin.flushing.wait()
@@ -670,9 +709,7 @@ async def test_spawned_task_can_close_runtime_after_parent_operation_finishes() 
     plugin = SpawningPlugin()
     runtime = XAIRuntime(plugins=(plugin,))
     run = await runtime.start_run()
-    await runtime.record_artifact(
-        Evidence(evidence_type="rule", context=run.execution.context), run=run
-    )
+    await runtime.record_artifact(policy(run.execution.context), run=run)
     assert plugin.close_task is not None
     plugin.go.set()
     await plugin.close_task
@@ -689,9 +726,7 @@ async def test_plugin_cannot_close_runtime_during_its_provider_call() -> None:
 
     with pytest.raises(XAIInstrumentationError) as error:
         await asyncio.wait_for(
-            runtime.record_artifact(
-                Evidence(evidence_type="rule", context=run.execution.context), run=run
-            ),
+            runtime.record_artifact(policy(run.execution.context), run=run),
             timeout=1,
         )
     assert isinstance(error.value.__cause__, RuntimeError)
@@ -1153,7 +1188,7 @@ async def test_runtime_rejects_foreign_forged_and_reassigned_runs() -> None:
     owner = make_runtime()
     other = XAIRuntime(application_id="app", tenant_id="tenant", plugins=(plugin,))
     run = await owner.start_run()
-    artifact = Evidence(context=run.execution.context, evidence_type="rule")
+    artifact = policy(run.execution.context)
 
     with pytest.raises(ValueError, match="owned"):
         await other.record_artifact(artifact, run=run)
@@ -1794,7 +1829,7 @@ async def test_record_artifact_rejects_unsupported_models() -> None:
     runtime = XAIRuntime(plugins=(plugin,))
     run = await runtime.start_run()
 
-    with pytest.raises(TypeError, match="supported semantic model"):
+    with pytest.raises(TypeError, match="AttributionResult, Explanation, or PolicyDecision"):
         await runtime.record_artifact(run.execution, run=run)  # pyrefly: ignore[bad-argument-type]
 
     assert plugin.artifacts == []
@@ -1812,9 +1847,7 @@ async def test_record_artifact_rejects_scopes_altered_by_redaction() -> None:
     run = await runtime.start_run()
 
     with pytest.raises(ValueError, match="unsafe identifier"):
-        await runtime.record_artifact(
-            Evidence(evidence_type="rule", context=run.execution.context), run=run
-        )
+        await runtime.record_artifact(policy(run.execution.context), run=run)
 
     assert plugin.artifacts == []
 
