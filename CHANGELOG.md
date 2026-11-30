@@ -58,8 +58,9 @@ records and their `schema_version` are unchanged.
   Serialized JSON is unchanged.
 - `record_*` methods return the recorded record, and `Run.artifacts`,
   `Run.evidence`, and `Run.decisions` return tuples of the run's own records,
-  shared rather than copied; `Run.execution` returns the current `Execution`,
-  rebuilt only after new records. Reading a large run no longer copies it.
+  shared rather than copied and cached until a record of that kind arrives;
+  `Run.execution` returns the current `Execution`, rebuilt only after new
+  records. Reading a large run no longer copies it.
   `InMemoryProvenanceStore` keeps and returns records without copying them.
   `Run`'s constructor fields are private; only the runtime creates runs.
 - `record_artifact` accepts only `AttributionResult`, `Explanation`, and

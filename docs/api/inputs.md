@@ -63,7 +63,7 @@ compare equal, hash, copy, and pickle by value.
 Recorded records are deeply immutable too, so the run shares them rather
 than copying them. `record_*` methods return the record they recorded, and
 `Run.artifacts`, `Run.evidence`, and `Run.decisions` return tuples of those
-same records; `Run.execution` returns the run's current `Execution`. Nothing a
+same records, cached until a record of that kind arrives; `Run.execution` returns the run's current `Execution`. Nothing a
 caller or plugin receives can change the run, its stored `Execution`, or a
 later explanation: only the runtime changes a run, and a later record produces
 a new `Execution` rather than changing one already returned. `explain_decision` explains the decision as it
