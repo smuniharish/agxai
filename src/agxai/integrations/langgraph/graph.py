@@ -21,6 +21,7 @@ from langgraph.pregel import Pregel
 from langgraph.types import Command
 
 from agxai.core.contracts import RunInterrupt
+from agxai.core.inputs import CheckpointInput, HumanInteractionInput
 from agxai.core.models import HumanInteractionType
 from agxai.runtime.runtime import RUN_ID_METADATA_KEY, XAIInstrumentationError
 
@@ -575,9 +576,11 @@ class InstrumentedGraph[Input, Output]:
                 return
             pending = () if restored is None else restored.interrupts
             await self.runtime.record_human_interaction(
-                HumanInteractionType.RESUME,
-                request_reference=pending[0].id if len(pending) == 1 else None,
-                metadata={"value": input.resume},
+                HumanInteractionInput(
+                    interaction_type=HumanInteractionType.RESUME,
+                    request_reference=pending[0].id if len(pending) == 1 else None,
+                    metadata={"value": input.resume},
+                ),
                 run=call.run,
             )
         elif (
@@ -592,8 +595,10 @@ class InstrumentedGraph[Input, Output]:
             # Continuing the latest checkpoint past a static breakpoint
             # (interrupt_before/interrupt_after), not retrying a failure or replaying history.
             await self.runtime.record_human_interaction(
-                HumanInteractionType.RESUME,
-                metadata={"pending_nodes": list(restored.next)},
+                HumanInteractionInput(
+                    interaction_type=HumanInteractionType.RESUME,
+                    metadata={"pending_nodes": list(restored.next)},
+                ),
                 run=call.run,
             )
 
@@ -663,10 +668,12 @@ class InstrumentedGraph[Input, Output]:
         # A saved checkpoint's snapshot always names it in its config.
         metadata = snapshot.metadata or {}
         await self.runtime.record_checkpoint(
-            snapshot.config["configurable"]["checkpoint_id"],
-            parent_checkpoint_id=_checkpoint_id(snapshot.parent_config),
-            restored=restored,
-            metadata={key: metadata[key] for key in ("source", "step") if key in metadata},
+            CheckpointInput(
+                checkpoint_id=snapshot.config["configurable"]["checkpoint_id"],
+                parent_checkpoint_id=_checkpoint_id(snapshot.parent_config),
+                restored=restored,
+                metadata={key: metadata[key] for key in ("source", "step") if key in metadata},
+            ),
             run=run,
         )
 

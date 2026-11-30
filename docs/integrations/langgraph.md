@@ -109,12 +109,18 @@ inside synchronous nodes:
 
 ```python
 async def route(state: Review) -> Review:
-    await runtime.record_decision("HUMAN_REVIEW", decision_type=DecisionType.ROUTING)
+    await runtime.record_decision(
+        DecisionInput(selected_action="HUMAN_REVIEW", decision_type=DecisionType.ROUTING)
+    )
     return {"route": "HUMAN_REVIEW"}
 
 
 def route_sync(state: Review) -> Review:
-    runtime.run_sync(runtime.record_decision("HUMAN_REVIEW", decision_type=DecisionType.ROUTING))
+    runtime.run_sync(
+        runtime.record_decision(
+            DecisionInput(selected_action="HUMAN_REVIEW", decision_type=DecisionType.ROUTING)
+        )
+    )
     return {"route": "HUMAN_REVIEW"}
 ```
 

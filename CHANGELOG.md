@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-30
+
+### Breaking
+
+Every `XAIRuntime.record_*` method and `explain_decision` now takes exactly one
+typed request model, plus the optional keyword-only `run=`. The previous
+positional and keyword signatures are removed, with no compatibility layer:
+
+| Method | Request model |
+| --- | --- |
+| `record_evidence` | `EvidenceInput` |
+| `record_decision` | `DecisionInput` |
+| `record_provenance` | `ProvenanceInput` |
+| `record_memory` | `MemoryInput` |
+| `record_human_interaction` | `HumanInteractionInput` |
+| `record_tool` | `ToolExecutionInput` |
+| `record_retrieval` | `RetrievalInput` |
+| `record_node` | `NodeExecutionInput` |
+| `record_state_delta` | `StateDeltaInput` |
+| `record_checkpoint` | `CheckpointInput` |
+| `explain_decision` | `ExplanationRequest` |
+
+For example, `record_decision("REVIEW", candidate_actions=[...])` becomes
+`record_decision(DecisionInput(selected_action="REVIEW", candidate_actions=[...]))`.
+Request models are frozen, reject unknown fields and non-finite numbers, and
+contain no runtime-generated fields (`id`, `timestamp`, `context`). A
+non-empty `candidate_actions` must now include `selected_action`. Stored
+records and their `schema_version` are unchanged.
+
+### Changed
+
 - Enforce disclosure before model calls and on returned explanations. Model
   explanations now select approved sentences instead of generating free-form
   text; custom engines are similarly constrained by the runtime.
@@ -26,7 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add live PyPI download badges, with country totals grouped alphabetically, to
   the README and documentation home page.
 - Raise direct dependency minimums to current stable releases and refresh the
-  lockfile for version 1.0.3.
+  lockfile.
 - Simplify public architecture diagrams and document the publication-review
   standard while retaining integration, security, and API contracts.
 - Document official upstream Agent Skills for Pydantic, the LangChain
@@ -159,6 +190,7 @@ a disclosure policy. This release describes the complete public API.
 - Documentation built with Zensical, with a generated API reference, rendered
   architecture diagrams, and a link check over the built site.
 
-[Unreleased]: https://github.com/smuniharish/agxai/compare/v1.0.2...master
+[Unreleased]: https://github.com/smuniharish/agxai/compare/v2.0.0...master
+[2.0.0]: https://github.com/smuniharish/agxai/compare/v1.0.2...v2.0.0
 [1.0.2]: https://github.com/smuniharish/agxai/releases/tag/v1.0.2
 [1.0.1]: https://github.com/smuniharish/agxai/releases/tag/v1.0.1

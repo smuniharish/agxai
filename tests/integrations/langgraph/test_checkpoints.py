@@ -19,6 +19,7 @@ from agxai import (
     XAIRuntime,
 )
 from agxai.core import CheckpointEvent
+from agxai.core.inputs import CheckpointInput
 from tests.helpers import State, executions, linear_graph, stored
 
 
@@ -628,9 +629,11 @@ async def test_checkpoints_can_still_be_linked_manually() -> None:
     (run,) = runs
     snapshot = await graph.aget_state(thread("manual"))
     manual = await runtime.record_checkpoint(
-        checkpoint_id(snapshot.config),
-        parent_checkpoint_id=checkpoint_id(snapshot.parent_config),
-        metadata={"reason": "audit"},
+        CheckpointInput(
+            checkpoint_id=checkpoint_id(snapshot.config),
+            parent_checkpoint_id=checkpoint_id(snapshot.parent_config),
+            metadata={"reason": "audit"},
+        ),
         run=run,
     )
 

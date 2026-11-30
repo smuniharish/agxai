@@ -40,7 +40,10 @@ paused_run, resumed_run = runs
 
 # Recorded after the run finished, and still added to the stored record.
 await runtime.record_human_interaction(
-    HumanInteractionType.APPROVAL, actor_reference="reviewer:ana", run=resumed_run
+    HumanInteractionInput(
+        interaction_type=HumanInteractionType.APPROVAL, actor_reference="reviewer:ana"
+    ),
+    run=resumed_run,
 )
 ```
 

@@ -6,11 +6,13 @@ at the point where the information is used:
 
 ```python
 score = await runtime.record_evidence(
-    EvidenceType.TOOL_RESULT,
-    summary="Fraud detector scored the transaction 0.91 (high risk).",
-    content_reference="fraud-detector://scores/txn-8841",
-    confidence=0.97,
-    quality=0.9,
+    EvidenceInput(
+        evidence_type=EvidenceType.TOOL_RESULT,
+        summary="Fraud detector scored the transaction 0.91 (high risk).",
+        content_reference="fraud-detector://scores/txn-8841",
+        confidence=0.97,
+        quality=0.9,
+    )
 )
 ```
 

@@ -40,12 +40,12 @@ into runtime calls inside the active run:
 
 | Framework event | Runtime call |
 | --- | --- |
-| A step, task, or agent turn finished | `record_node(name, status=..., started_at=..., ended_at=...)` |
-| A tool call finished | `record_tool(name, status=..., latency_ms=..., tool_call_id=...)` |
-| A retrieval finished | `record_retrieval(retriever_id, documents=[...])` |
-| State changed | `record_state_delta(node_id, before, after)`, which applies the capture settings |
-| Memory was read or written | `record_memory(memory_id, operation)` |
-| A human approved or interrupted | `record_human_interaction(...)` |
+| A step, task, or agent turn finished | `record_node(NodeExecutionInput(node_id=..., status=..., started_at=..., ended_at=...))` |
+| A tool call finished | `record_tool(ToolExecutionInput(tool_name=..., status=..., latency_ms=..., tool_call_id=...))` |
+| A retrieval finished | `record_retrieval(RetrievalInput(retriever_id=..., documents=[...]))` |
+| State changed | `record_state_delta(StateDeltaInput(node_id=..., before=..., after=...))`, which applies the capture settings |
+| Memory was read or written | `record_memory(MemoryInput(memory_id=..., operation=...))` |
+| A human approved or interrupted | `record_human_interaction(HumanInteractionInput(interaction_type=...))` |
 
 Use only callbacks documented for the framework version you test against. If
 it has none, record at the boundary only, and let application code call

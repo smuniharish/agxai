@@ -48,7 +48,7 @@ events:
 | CPU | Intel Core Ultra 7 265HX |
 | OS | Windows 11 |
 | Python | 3.15.2 |
-| Packages | agxai 1.0.3 development worktree, langgraph 1.2.24, opentelemetry-sdk 1.45.2, langfuse 5.2.0 |
+| Packages | agxai pre-2.0.0 development worktree, langgraph 1.2.24, opentelemetry-sdk 1.45.2, langfuse 5.2.0 |
 
 Timings are taken with `tracemalloc` running, which slows every scenario,
 including `baseline`, by a similar amount. Compare scenarios with each other,

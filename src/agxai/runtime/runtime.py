@@ -33,18 +33,28 @@ from agxai.core.contracts import (
     ProvenanceStore,
     RunInterrupt,
 )
+from agxai.core.inputs import (
+    CheckpointInput,
+    DecisionInput,
+    EvidenceInput,
+    ExplanationRequest,
+    HumanInteractionInput,
+    MemoryInput,
+    NodeExecutionInput,
+    ProvenanceInput,
+    RetrievalInput,
+    StateDeltaInput,
+    ToolExecutionInput,
+)
 from agxai.core.models import (
     AttributionResult,
-    Audience,
     CanonicalEvent,
     CaptureMode,
     CheckpointEvent,
     CheckpointReference,
     Decision,
     DecisionFactor,
-    DecisionType,
     Evidence,
-    EvidenceType,
     ExceptionEvent,
     Execution,
     ExecutionCompletedEvent,
@@ -58,7 +68,6 @@ from agxai.core.models import (
     HumanInteraction,
     HumanInteractionType,
     InterruptEvent,
-    MemoryOperation,
     MemoryReference,
     NodeExecution,
     NodeExecutionEvent,
@@ -67,14 +76,11 @@ from agxai.core.models import (
     ProvenanceLink,
     RetrievalExecution,
     RetrievalExecutionEvent,
-    RetrievedDocument,
-    SourceReference,
     StateChange,
     StateTransition,
     StateTransitionEvent,
     ToolExecution,
     ToolExecutionEvent,
-    ToolStatus,
     utc_now,
 )
 from agxai.explanation import LLMExplanationEngine, StructuredExplanationEngine
@@ -101,7 +107,6 @@ from .registry import Registry
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping, Sequence
-    from datetime import datetime
 
     from langchain_core.runnables import Runnable
 
@@ -542,7 +547,9 @@ class XAIRuntime:
             with runtime.collect_runs() as runs:
                 await graph.ainvoke({"amount": 9200})
             (run,) = runs
-            explanation = await runtime.explain_decision(run.decisions[-1], run=run)
+            explanation = await runtime.explain_decision(
+                ExplanationRequest(decision=run.decisions[-1]), run=run
+            )
             ```
         """
         runs: list[Run] = []
@@ -680,15 +687,19 @@ class XAIRuntime:
             if interrupts:
                 for item in interrupts:
                     await self.record_human_interaction(
-                        HumanInteractionType.INTERRUPT,
-                        request_reference=item.id,
-                        metadata={"value": item.value},
+                        HumanInteractionInput(
+                            interaction_type=HumanInteractionType.INTERRUPT,
+                            request_reference=item.id,
+                            metadata={"value": item.value},
+                        ),
                         run=run,
                     )
             else:
                 await self.record_human_interaction(
-                    HumanInteractionType.INTERRUPT,
-                    metadata={"pending_nodes": list(pending_nodes)},
+                    HumanInteractionInput(
+                        interaction_type=HumanInteractionType.INTERRUPT,
+                        metadata={"pending_nodes": list(pending_nodes)},
+                    ),
                     run=run,
                 )
             run.execution.status = ExecutionStatus.INTERRUPTED
@@ -723,50 +734,40 @@ class XAIRuntime:
         await self._write(run.execution)
 
     async def record_human_interaction(
-        self,
-        interaction_type: HumanInteractionType | str,
-        *,
-        actor_reference: str | None = None,
-        request_reference: str | None = None,
-        response_reference: str | None = None,
-        metadata: Mapping[str, Any] | None = None,
-        run: Run | None = None,
+        self, interaction: HumanInteractionInput, *, run: Run | None = None
     ) -> HumanInteraction:
         """Record a human-in-the-loop interrupt, approval, rejection, edit, or resume.
 
         Instrumented calls record LangGraph ``interrupt()`` pauses and
         ``Command(resume=...)`` continuations automatically; call this for
         approvals or edits made outside the graph.
+
+        Args:
+            interaction: What the human did.
+            run: The run to record into; defaults to the current run.
         """
         target = self._require_run(run)
-        interaction = HumanInteraction(
+        artifact = HumanInteraction(
             context=target.execution.context,
-            interaction_type=interaction_type,
-            actor_reference=actor_reference,
-            request_reference=request_reference,
-            response_reference=response_reference,
-            metadata=_json_mapping(metadata),
+            interaction_type=interaction.interaction_type,
+            actor_reference=interaction.actor_reference,
+            request_reference=interaction.request_reference,
+            response_reference=interaction.response_reference,
+            metadata=_json_mapping(interaction.metadata),
         )
-        interaction = await self._record(
+        return await self._record(
             target,
             target.execution.human_interactions,
-            interaction,
+            artifact,
             InterruptEvent(
                 context=target.execution.context,
                 sequence=target._next_sequence(),
-                interaction=interaction,
+                interaction=artifact,
             ),
         )
-        return interaction
 
     async def record_state_delta(
-        self,
-        node_id: str,
-        before: Mapping[str, Any] | None,
-        after: Mapping[str, Any] | None,
-        *,
-        metadata: Mapping[str, Any] | None = None,
-        run: Run | None = None,
+        self, delta: StateDeltaInput, *, run: Run | None = None
     ) -> StateTransition | None:
         """Record a node's state change, filtered by ``config.capture_state``.
 
@@ -778,10 +779,7 @@ class XAIRuntime:
         reduced channel value.
 
         Args:
-            node_id: The node whose state changed.
-            before: The state observed before the node ran.
-            after: The state observed after the node ran.
-            metadata: Additional JSON-safe fields; sanitized before storage.
+            delta: The node and the states observed before and after it ran.
             run: The run to record into; defaults to the current run.
 
         Returns:
@@ -792,8 +790,8 @@ class XAIRuntime:
         mode = self.config.capture_state
         if target is None or mode is CaptureMode.NONE:
             return None
-        before_state: Mapping[str, Any] = before or {}
-        after_state: Mapping[str, Any] = after or {}
+        before_state: Mapping[str, Any] = delta.before or {}
+        after_state: Mapping[str, Any] = delta.after or {}
         if mode is CaptureMode.CUSTOM:
             selected = self._custom_selection(before_state, after_state)
             if selected is None:
@@ -814,12 +812,12 @@ class XAIRuntime:
             return None
         transition = StateTransition(
             context=target.execution.context,
-            node_id=node_id,
+            node_id=delta.node_id,
             changes=changes,
             capture_mode=mode,
-            metadata=_json_mapping(metadata),
+            metadata=_json_mapping(delta.metadata),
         )
-        transition = await self._record(
+        return await self._record(
             target,
             target.execution.state_transitions,
             transition,
@@ -829,229 +827,164 @@ class XAIRuntime:
                 transition=transition,
             ),
         )
-        return transition
 
     async def record_node(
-        self,
-        node_id: str,
-        *,
-        status: ExecutionStatus,
-        started_at: datetime,
-        ended_at: datetime | None = None,
-        attempt: int = 1,
-        parent_node_id: str | None = None,
-        metadata: Mapping[str, Any] | None = None,
-        run: Run | None = None,
+        self, node: NodeExecutionInput, *, run: Run | None = None
     ) -> NodeExecution:
         """Record the timing and outcome of one node execution.
 
         Instrumented graphs record every LangGraph node automatically.
+
+        Args:
+            node: The node, its status, and its timing.
+            run: The run to record into; defaults to the current run.
         """
         target = self._require_run(run)
-        node = NodeExecution(
+        artifact = NodeExecution(
             context=target.execution.context,
-            node_id=node_id,
-            parent_node_id=parent_node_id,
-            status=status,
-            started_at=started_at,
-            ended_at=ended_at or utc_now(),
-            attempt=attempt,
-            metadata=_json_mapping(metadata),
+            node_id=node.node_id,
+            parent_node_id=node.parent_node_id,
+            status=node.status,
+            started_at=node.started_at,
+            ended_at=node.ended_at or utc_now(),
+            attempt=node.attempt,
+            metadata=_json_mapping(node.metadata),
         )
-        node = await self._record(
+        return await self._record(
             target,
             target.execution.nodes,
-            node,
+            artifact,
             NodeExecutionEvent(
                 context=target.execution.context,
                 sequence=target._next_sequence(),
-                node=node,
+                node=artifact,
             ),
         )
-        return node
 
-    async def record_evidence(
-        self,
-        evidence_type: EvidenceType | str,
-        *,
-        summary: str | None = None,
-        content_reference: str | None = None,
-        source: SourceReference | None = None,
-        confidence: float | None = None,
-        quality: float | None = None,
-        metadata: Mapping[str, Any] | None = None,
-        run: Run | None = None,
-    ) -> Evidence:
+    async def record_evidence(self, evidence: EvidenceInput, *, run: Run | None = None) -> Evidence:
         """Record material that supports an upcoming decision.
 
-        See [Concepts: Evidence](../guide/concepts/evidence.md). Raw content is
-        referenced through ``content_reference``, never embedded.
+        See [Concepts: Evidence](../guide/concepts/evidence.md).
 
         Args:
-            evidence_type: The kind of evidence, e.g. ``EvidenceType.TOOL_RESULT``.
-            summary: A short, human-readable description of what it shows.
-            content_reference: An opaque pointer to the full content (a document
-                ID, a URI), not the content itself.
-            source: Where the evidence came from.
-            confidence: Optional 0-1 confidence in the evidence itself.
-            quality: Optional 0-1 quality of the evidence; `EvidenceAttribution`
-                scores evidence as ``confidence * quality``.
-            metadata: Additional JSON-safe fields; sanitized before storage.
+            evidence: What the evidence is and where it came from.
             run: The run to record into; defaults to the current run.
 
         Returns:
-            The recorded `Evidence`.
+            The recorded `Evidence`, with a runtime-generated ID and context.
         """
         target = self._require_run(run)
+        source = evidence.source
         artifact = Evidence(
             context=target.execution.context,
-            evidence_type=evidence_type,
-            summary=summary,
-            content_reference=content_reference,
+            evidence_type=evidence.evidence_type,
+            summary=evidence.summary,
+            content_reference=evidence.content_reference,
             source=None
             if source is None
             else source.model_copy(update={"metadata": _json_mapping(source.metadata)}),
-            confidence=confidence,
-            quality=quality,
-            metadata=_json_mapping(metadata),
+            confidence=evidence.confidence,
+            quality=evidence.quality,
+            metadata=_json_mapping(evidence.metadata),
         )
         return await self._semantic(target, artifact)
 
-    async def record_decision(
-        self,
-        selected_action: str,
-        *,
-        decision_type: DecisionType | str = DecisionType.CUSTOM,
-        candidate_actions: list[str] | None = None,
-        evidence_ids: list[UUID] | None = None,
-        provenance_ids: list[UUID] | None = None,
-        factors: list[DecisionFactor] | None = None,
-        policy_references: list[str] | None = None,
-        confidence: float | None = None,
-        uncertainty: float | None = None,
-        metadata: Mapping[str, Any] | None = None,
-        run: Run | None = None,
-    ) -> Decision:
+    async def record_decision(self, decision: DecisionInput, *, run: Run | None = None) -> Decision:
         """Record the action an application selected, and on what basis.
 
         See [Concepts: Decisions](../guide/concepts/decisions.md) and
-        [Concepts: Attribution](../guide/concepts/attribution.md) for how ``factors``
-        and ``evidence_ids`` feed attribution.
+        [Concepts: Attribution](../guide/concepts/attribution.md) for how
+        ``factors`` and ``evidence_ids`` feed attribution.
 
         Args:
-            selected_action: The action that was taken.
-            decision_type: The kind of decision, e.g. ``DecisionType.ROUTING``.
-            candidate_actions: Every action that was considered, including the
-                selected one.
-            evidence_ids: IDs of `Evidence` that supported the decision.
-            provenance_ids: IDs of `ProvenanceLink`s relevant to the decision.
-            factors: Named, optionally weighted inputs (see `DecisionFactor`).
-            policy_references: Identifiers of business rules or policies applied.
-            confidence: Optional 0-1 confidence in the decision.
-            uncertainty: Optional 0-1 uncertainty of the decision.
-            metadata: Additional JSON-safe fields; sanitized before storage.
+            decision: The selected action, its alternatives, factors, and evidence.
             run: The run to record into; defaults to the current run.
 
         Returns:
-            The recorded `Decision`.
+            The recorded `Decision`, with a runtime-generated ID and context.
         """
         target = self._require_run(run)
         artifact = Decision(
             context=target.execution.context,
-            decision_type=decision_type,
-            selected_action=selected_action,
-            candidate_actions=candidate_actions or [],
-            evidence_ids=evidence_ids or [],
-            provenance_ids=provenance_ids or [],
-            factors=[_redacted_factor(factor) for factor in factors or []],
-            policy_references=policy_references or [],
-            confidence=confidence,
-            uncertainty=uncertainty,
-            metadata=_json_mapping(metadata),
+            decision_type=decision.decision_type,
+            selected_action=decision.selected_action,
+            candidate_actions=list(decision.candidate_actions),
+            evidence_ids=list(decision.evidence_ids),
+            provenance_ids=list(decision.provenance_ids),
+            factors=[_redacted_factor(factor) for factor in decision.factors],
+            policy_references=list(decision.policy_references),
+            confidence=decision.confidence,
+            uncertainty=decision.uncertainty,
+            metadata=_json_mapping(decision.metadata),
         )
         return await self._semantic(target, artifact)
 
     async def record_tool(
-        self,
-        tool_name: str,
-        *,
-        tool_id: str | None = None,
-        status: ToolStatus = ToolStatus.SUCCEEDED,
-        tool_call_id: str | None = None,
-        input_reference: str | None = None,
-        output_reference: str | None = None,
-        latency_ms: float | None = None,
-        metadata: Mapping[str, Any] | None = None,
-        run: Run | None = None,
+        self, tool: ToolExecutionInput, *, run: Run | None = None
     ) -> ToolExecution:
-        """Record one tool invocation; instrumented graphs record tool calls automatically."""
+        """Record one tool invocation; instrumented graphs record tool calls automatically.
+
+        Args:
+            tool: The tool, its outcome, and references to its input and output.
+            run: The run to record into; defaults to the current run.
+        """
         target = self._require_run(run)
-        tool = ToolExecution(
+        artifact = ToolExecution(
             context=target.execution.context,
-            tool_id=tool_id or tool_name,
-            tool_name=tool_name,
-            tool_call_id=tool_call_id,
-            status=status,
-            input_reference=input_reference,
-            output_reference=output_reference,
-            latency_ms=latency_ms,
-            metadata=_json_mapping(metadata),
+            tool_id=tool.tool_id or tool.tool_name,
+            tool_name=tool.tool_name,
+            tool_call_id=tool.tool_call_id,
+            status=tool.status,
+            input_reference=tool.input_reference,
+            output_reference=tool.output_reference,
+            latency_ms=tool.latency_ms,
+            metadata=_json_mapping(tool.metadata),
         )
-        tool = await self._record(
+        return await self._record(
             target,
             target.execution.tools,
-            tool,
+            artifact,
             ToolExecutionEvent(
                 context=target.execution.context,
                 sequence=target._next_sequence(),
-                tool=tool,
+                tool=artifact,
             ),
         )
-        return tool
 
     async def record_retrieval(
-        self,
-        retriever_id: str,
-        *,
-        documents: list[RetrievedDocument] | None = None,
-        query_reference: str | None = None,
-        reranker: str | None = None,
-        metadata: Mapping[str, Any] | None = None,
-        run: Run | None = None,
+        self, retrieval: RetrievalInput, *, run: Run | None = None
     ) -> RetrievalExecution:
-        """Record one retriever call; instrumented graphs record retrievers automatically."""
+        """Record one retriever call; instrumented graphs record retrievers automatically.
+
+        Args:
+            retrieval: The retriever and the documents it returned.
+            run: The run to record into; defaults to the current run.
+        """
         target = self._require_run(run)
-        retrieval = RetrievalExecution(
+        artifact = RetrievalExecution(
             context=target.execution.context,
-            retriever_id=retriever_id,
+            retriever_id=retrieval.retriever_id,
             documents=[
                 document.model_copy(update={"metadata": _json_mapping(document.metadata)})
-                for document in documents or []
+                for document in retrieval.documents
             ],
-            query_reference=query_reference,
-            reranker=reranker,
-            metadata=_json_mapping(metadata),
+            query_reference=retrieval.query_reference,
+            reranker=retrieval.reranker,
+            metadata=_json_mapping(retrieval.metadata),
         )
-        retrieval = await self._record(
+        return await self._record(
             target,
             target.execution.retrievals,
-            retrieval,
+            artifact,
             RetrievalExecutionEvent(
                 context=target.execution.context,
                 sequence=target._next_sequence(),
-                retrieval=retrieval,
+                retrieval=artifact,
             ),
         )
-        return retrieval
 
     async def record_checkpoint(
-        self,
-        checkpoint_id: str,
-        *,
-        parent_checkpoint_id: str | None = None,
-        restored: bool = False,
-        metadata: Mapping[str, Any] | None = None,
-        run: Run | None = None,
+        self, checkpoint: CheckpointInput, *, run: Run | None = None
     ) -> CheckpointReference:
         """Link the run to a framework checkpoint, e.g. one a decision can be replayed from.
 
@@ -1061,57 +994,49 @@ class XAIRuntime:
         ``.parent_config``).
 
         Args:
-            checkpoint_id: The ``configurable["checkpoint_id"]`` of the checkpoint.
-            parent_checkpoint_id: The checkpoint it was derived from, if known.
-            restored: Whether the run resumed from this checkpoint rather than
-                producing it.
-            metadata: Additional JSON-safe fields; sanitized before storage.
+            checkpoint: The ``configurable["checkpoint_id"]`` and its parent.
             run: The run to record into; defaults to the current run.
 
         Returns:
             The recorded `CheckpointReference`.
         """
         target = self._require_run(run)
-        checkpoint = CheckpointReference(
+        artifact = CheckpointReference(
             context=target.execution.context,
-            checkpoint_id=checkpoint_id,
-            parent_checkpoint_id=parent_checkpoint_id,
-            restored=restored,
-            metadata=_json_mapping(metadata),
+            checkpoint_id=checkpoint.checkpoint_id,
+            parent_checkpoint_id=checkpoint.parent_checkpoint_id,
+            restored=checkpoint.restored,
+            metadata=_json_mapping(checkpoint.metadata),
         )
-        checkpoint = await self._record(
+        return await self._record(
             target,
             target.execution.checkpoints,
-            checkpoint,
+            artifact,
             CheckpointEvent(
                 context=target.execution.context,
                 sequence=target._next_sequence(),
-                checkpoint=checkpoint,
+                checkpoint=artifact,
             ),
         )
-        return checkpoint
 
     async def record_memory(
-        self,
-        memory_id: str,
-        operation: MemoryOperation,
-        *,
-        namespace: str | None = None,
-        content_reference: str | None = None,
-        private: bool = True,
-        metadata: Mapping[str, Any] | None = None,
-        run: Run | None = None,
+        self, memory: MemoryInput, *, run: Run | None = None
     ) -> MemoryReference:
-        """Record a read from or write to long-term memory, by reference."""
+        """Record a read from or write to long-term memory, by reference.
+
+        Args:
+            memory: The memory item, the operation, and where it lives.
+            run: The run to record into; defaults to the current run.
+        """
         target = self._require_run(run)
         artifact = MemoryReference(
             context=target.execution.context,
-            memory_id=memory_id,
-            operation=operation,
-            namespace=namespace,
-            content_reference=content_reference,
-            private=private,
-            metadata=_json_mapping(metadata),
+            memory_id=memory.memory_id,
+            operation=memory.operation,
+            namespace=memory.namespace,
+            content_reference=memory.content_reference,
+            private=memory.private,
+            metadata=_json_mapping(memory.metadata),
         )
         artifact = await self._semantic(target, artifact)
         target.execution.memory.append(artifact)
@@ -1119,13 +1044,7 @@ class XAIRuntime:
         return artifact
 
     async def record_provenance(
-        self,
-        source_id: str | UUID,
-        target_id: str | UUID,
-        relation: str,
-        *,
-        metadata: Mapping[str, Any] | None = None,
-        run: Run | None = None,
+        self, provenance: ProvenanceInput, *, run: Run | None = None
     ) -> ProvenanceLink:
         """Record a provenance edge from an upstream ``source`` to a downstream ``target``.
 
@@ -1133,11 +1052,7 @@ class XAIRuntime:
         later with ``store.parents``, ``store.children``, and ``store.lineage``.
 
         Args:
-            source_id: The upstream entity (e.g. a raw API response ID).
-            target_id: The downstream entity derived from it.
-            relation: How the target relates to the source, read
-                ``target relation source``, e.g. ``"DERIVED_FROM"``.
-            metadata: Additional JSON-safe fields; sanitized before storage.
+            provenance: The source, the target, and how the target relates to it.
             run: The run to record into; defaults to the current run.
 
         Returns:
@@ -1145,11 +1060,11 @@ class XAIRuntime:
         """
         target = self._require_run(run)
         link = ProvenanceLink(
-            source_id=source_id,
-            target_id=target_id,
-            relation=relation,
+            source_id=provenance.source_id,
+            target_id=provenance.target_id,
+            relation=provenance.relation,
             context=target.execution.context,
-            metadata=_json_mapping(metadata),
+            metadata=_json_mapping(provenance.metadata),
         )
         link = self._sanitize_model(link)
         await self._write(link)
@@ -1249,29 +1164,25 @@ class XAIRuntime:
         return explanation
 
     async def explain_decision(
-        self,
-        decision: Decision,
-        *,
-        audience: Audience | str = Audience.DEVELOPER,
-        run: Run | None = None,
+        self, request: ExplanationRequest, *, run: Run | None = None
     ) -> Explanation:
         """Explain a recorded decision using the evidence captured in its run.
 
         Builds the `ExplanationContext` from the run's live `Execution` and the
-        evidence the decision (or its factors) references — or all of the run's
-        evidence when it references none — then calls `explain`.
+        evidence the decision (or its factors) references ? or all of the run's
+        evidence when it references none ? then calls `explain`.
 
         Args:
-            decision: A decision recorded with `record_decision`.
-            audience: Who the explanation is for.
+            request: A decision recorded with `record_decision` and the audience.
             run: The decision's run; defaults to the current run. Pass it
                 explicitly after an instrumented call has returned (see
                 `collect_runs`).
 
         Raises:
-            ValueError: If ``decision`` belongs to a different run.
+            ValueError: If the decision belongs to a different run.
         """
         target = self._require_run(run)
+        decision = request.decision
         if _scope(decision.context) != _scope(target.execution.context):
             raise ValueError("decision does not belong to the given run")
         referenced = set(decision.evidence_ids)
@@ -1283,7 +1194,7 @@ class XAIRuntime:
                 execution=target.execution,
                 decision=decision,
                 evidence=evidence,
-                audience=audience,
+                audience=request.audience,
             )
         )
 

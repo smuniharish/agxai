@@ -102,8 +102,11 @@ from langgraph.graph import START, StateGraph
 from agxai import (
     Audience,
     DecisionFactor,
+    DecisionInput,
     DecisionType,
+    EvidenceInput,
     EvidenceType,
+    ExplanationRequest,
     PolicyDecision,
     PolicyProvider,
     XAIRuntime,
@@ -135,14 +138,16 @@ class Payment(TypedDict, total=False):
 
 async def review(state: Payment) -> Payment:
     score = await runtime.record_evidence(
-        EvidenceType.TOOL_RESULT, summary="Fraud model scored 0.91."
+        EvidenceInput(evidence_type=EvidenceType.TOOL_RESULT, summary="Fraud model scored 0.91.")
     )
     await runtime.record_decision(
-        "HUMAN_REVIEW",
-        decision_type=DecisionType.ROUTING,
-        candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
-        factors=[DecisionFactor(name="fraud_score", value=0.91, evidence_ids=[score.id])],
-        evidence_ids=[score.id],
+        DecisionInput(
+            selected_action="HUMAN_REVIEW",
+            decision_type=DecisionType.ROUTING,
+            candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
+            factors=[DecisionFactor(name="fraud_score", value=0.91, evidence_ids=[score.id])],
+            evidence_ids=[score.id],
+        )
     )
     return {"route": "HUMAN_REVIEW"}
 
@@ -155,7 +160,9 @@ async def main() -> None:
         await graph.ainvoke({"amount": 9200.0})
     (run,) = runs
     for audience in (Audience.AUDITOR, Audience.END_USER):
-        explanation = await runtime.explain_decision(run.decisions[0], audience=audience, run=run)
+        explanation = await runtime.explain_decision(
+            ExplanationRequest(decision=run.decisions[0], audience=audience), run=run
+        )
         print(f"[{audience}]", *explanation.reasons, *explanation.disclosure, sep="\n  ")
 
 

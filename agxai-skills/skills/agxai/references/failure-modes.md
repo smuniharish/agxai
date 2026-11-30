@@ -27,13 +27,17 @@ yourself and pass it to every call:
 ```python
 run = await runtime.start_run({"metadata": {"trace_id": "job-42"}})
 try:
-    evidence = await runtime.record_evidence("rule", summary="Limit exceeded.", run=run)
-    decision = await runtime.record_decision("REJECT", evidence_ids=[evidence.id], run=run)
+    evidence = await runtime.record_evidence(
+        EvidenceInput(evidence_type="rule", summary="Limit exceeded."), run=run
+    )
+    decision = await runtime.record_decision(
+        DecisionInput(selected_action="REJECT", evidence_ids=[evidence.id]), run=run
+    )
 except BaseException as error:
     await runtime.finish_run(run, error)
     raise
 await runtime.finish_run(run)
-explanation = await runtime.explain_decision(decision, run=run)
+explanation = await runtime.explain_decision(ExplanationRequest(decision=decision), run=run)
 ```
 
 Never combine a manual run with an instrumented call for the same work.

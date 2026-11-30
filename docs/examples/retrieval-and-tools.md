@@ -41,30 +41,36 @@ async def decide(state: Support) -> Support:
     (retrieval,) = run.execution.retrievals
     evidence = [
         await runtime.record_evidence(
-            EvidenceType.RETRIEVAL_DOCUMENT,
-            summary=f"Policy passage {document.document_id} (rank {document.rank}).",
-            content_reference=document.content_reference,
-            source=SourceReference(source_id=retrieval.retriever_id, source_type="retriever"),
-            confidence=document.score,
+            EvidenceInput(
+                evidence_type=EvidenceType.RETRIEVAL_DOCUMENT,
+                summary=f"Policy passage {document.document_id} (rank {document.rank}).",
+                content_reference=document.content_reference,
+                source=SourceReference(source_id=retrieval.retriever_id, source_type="retriever"),
+                confidence=document.score,
+            )
         )
         for document in retrieval.documents
     ]
     (lookup,) = run.execution.tools
     delivery = await runtime.record_evidence(
-        EvidenceType.TOOL_RESULT,
-        summary="Order A-1042 was delivered 12 days ago.",
-        content_reference=f"tool-call://{lookup.tool_call_id}",
-        confidence=1.0,
+        EvidenceInput(
+            evidence_type=EvidenceType.TOOL_RESULT,
+            summary="Order A-1042 was delivered 12 days ago.",
+            content_reference=f"tool-call://{lookup.tool_call_id}",
+            confidence=1.0,
+        )
     )
     await runtime.record_decision(
-        "APPROVE_REFUND",
-        decision_type=DecisionType.APPROVAL,
-        candidate_actions=["APPROVE_REFUND", "DENY_REFUND", "ESCALATE"],
-        evidence_ids=[evidence[0].id, delivery.id],
-        factors=[
-            DecisionFactor(name="days_since_delivery", value=12, evidence_ids=[delivery.id]),
-            DecisionFactor(name="refund_window_days", value=30, evidence_ids=[evidence[0].id]),
-        ],
+        DecisionInput(
+            selected_action="APPROVE_REFUND",
+            decision_type=DecisionType.APPROVAL,
+            candidate_actions=["APPROVE_REFUND", "DENY_REFUND", "ESCALATE"],
+            evidence_ids=[evidence[0].id, delivery.id],
+            factors=[
+                DecisionFactor(name="days_since_delivery", value=12, evidence_ids=[delivery.id]),
+                DecisionFactor(name="refund_window_days", value=30, evidence_ids=[evidence[0].id]),
+            ],
+        )
     )
     return {"decision": "APPROVE_REFUND"}
 ```

@@ -5,7 +5,15 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 
-from agxai import Audience, DecisionType, FrameworkInstrumentor, XAIRuntime
+from agxai import (
+    Audience,
+    DecisionInput,
+    DecisionType,
+    EvidenceInput,
+    ExplanationRequest,
+    FrameworkInstrumentor,
+    XAIRuntime,
+)
 
 type Agent = Callable[[float], Awaitable[str]]
 
@@ -25,13 +33,17 @@ async def main() -> None:
     runtime = XAIRuntime(application_id="payments", graph_id="custom-agent")
 
     async def review(amount: float) -> str:
-        evidence = await runtime.record_evidence("rule", summary=f"Transaction amount: {amount}.")
+        evidence = await runtime.record_evidence(
+            EvidenceInput(evidence_type="rule", summary=f"Transaction amount: {amount}.")
+        )
         route = "REVIEW" if amount > 5000 else "APPROVE"
         await runtime.record_decision(
-            route,
-            decision_type=DecisionType.ROUTING,
-            candidate_actions=["APPROVE", "REVIEW"],
-            evidence_ids=[evidence.id],
+            DecisionInput(
+                selected_action=route,
+                decision_type=DecisionType.ROUTING,
+                candidate_actions=["APPROVE", "REVIEW"],
+                evidence_ids=[evidence.id],
+            )
         )
         return route
 
@@ -40,7 +52,7 @@ async def main() -> None:
         print(f"Route: {await agent(9200)}")
     (run,) = runs
     explanation = await runtime.explain_decision(
-        run.decisions[0], audience=Audience.AUDITOR, run=run
+        ExplanationRequest(decision=run.decisions[0], audience=Audience.AUDITOR), run=run
     )
     print(explanation.summary)
     await runtime.close()

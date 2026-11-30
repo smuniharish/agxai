@@ -17,10 +17,13 @@ import pytest
 from agxai import (
     Audience,
     DecisionFactor,
+    DecisionInput,
     DecisionType,
+    EvidenceInput,
     EvidenceType,
     Explanation,
     ExplanationContext,
+    ExplanationRequest,
     PolicyAction,
     PolicyDecision,
     PolicyProvider,
@@ -64,26 +67,32 @@ def explain(audience: Audience | str, policy: PolicyProvider) -> Explanation:
         runtime.register(PolicyProvider, policy)
         run = await runtime.start_run()
         evidence = await runtime.record_evidence(
-            EvidenceType.TOOL_RESULT,
-            summary=f"Fraud model scored the transaction {SECRET_SCORE}.",
-            confidence=0.97,
+            EvidenceInput(
+                evidence_type=EvidenceType.TOOL_RESULT,
+                summary=f"Fraud model scored the transaction {SECRET_SCORE}.",
+                confidence=0.97,
+            ),
             run=run,
         )
         decision = await runtime.record_decision(
-            "HUMAN_REVIEW",
-            decision_type=DecisionType.ROUTING,
-            candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
-            evidence_ids=[evidence.id],
-            factors=[
-                DecisionFactor(
-                    name="fraud_risk_score", value=SECRET_SCORE, evidence_ids=[evidence.id]
-                )
-            ],
+            DecisionInput(
+                selected_action="HUMAN_REVIEW",
+                decision_type=DecisionType.ROUTING,
+                candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
+                evidence_ids=[evidence.id],
+                factors=[
+                    DecisionFactor(
+                        name="fraud_risk_score", value=SECRET_SCORE, evidence_ids=[evidence.id]
+                    )
+                ],
+            ),
             run=run,
         )
         await runtime.finish_run(run)
         try:
-            return await runtime.explain_decision(decision, audience=audience, run=run)
+            return await runtime.explain_decision(
+                ExplanationRequest(decision=decision, audience=audience), run=run
+            )
         finally:
             await runtime.close()
 

@@ -6,6 +6,7 @@ from collections.abc import Callable
 import pytest
 
 from agxai import ExecutionStatus, FrameworkInstrumentor, Run, XAIRuntime
+from agxai.core.inputs import DecisionInput
 
 
 class Instrumentor(FrameworkInstrumentor[Callable[[], str], Callable[[], str]]):
@@ -30,7 +31,7 @@ async def test_async_capture_activates_and_collects_run() -> None:
             assert run.execution.context.graph_id == "custom"
             async with instrumentor.capture() as nested:
                 assert nested is run
-                await runtime.record_decision("accept")
+                await runtime.record_decision(DecisionInput(selected_action="accept"))
             assert runtime.current_run is run
     assert runs == [run]
     assert run.execution.status is ExecutionStatus.COMPLETED
@@ -79,7 +80,7 @@ def test_sync_capture_and_nested_calls(inside_loop: bool) -> None:
 
     def target() -> str:
         assert runtime.current_run is not None
-        runtime.run_sync(runtime.record_decision("accept"))
+        runtime.run_sync(runtime.record_decision(DecisionInput(selected_action="accept")))
         with instrumentor.capture_sync() as nested:
             assert nested is runtime.current_run
         return "unchanged"
@@ -126,7 +127,7 @@ async def test_concurrent_captures_are_isolated() -> None:
         async with instrumentor.capture() as run:
             await asyncio.sleep(0)
             assert runtime.current_run is run
-            await runtime.record_decision(action)
+            await runtime.record_decision(DecisionInput(selected_action=action))
             return run
 
     left, right = await asyncio.gather(call("left"), call("right"))

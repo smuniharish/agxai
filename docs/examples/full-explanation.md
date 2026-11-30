@@ -17,14 +17,20 @@ as evidence, and links the evidence to the transaction it was derived from:
 async def score_risk(state: Review) -> Review:
     risk_score = 0.91 if state["amount"] > 5000 else 0.12
     evidence = await runtime.record_evidence(
-        EvidenceType.TOOL_RESULT,
-        summary=f"Fraud model scored the transaction {risk_score:.2f}.",
-        content_reference=f"fraud-model://scores/{state['transaction_id']}",
-        confidence=0.97,
-        quality=0.9,
+        EvidenceInput(
+            evidence_type=EvidenceType.TOOL_RESULT,
+            summary=f"Fraud model scored the transaction {risk_score:.2f}.",
+            content_reference=f"fraud-model://scores/{state['transaction_id']}",
+            confidence=0.97,
+            quality=0.9,
+        )
     )
     await runtime.record_provenance(
-        f"transactions://{state['transaction_id']}", evidence.id, "DERIVED_FROM"
+        ProvenanceInput(
+            source_id=f"transactions://{state['transaction_id']}",
+            target_id=evidence.id,
+            relation="DERIVED_FROM",
+        )
     )
     return {"risk_score": risk_score}
 ```
@@ -39,30 +45,37 @@ async def route(state: Review) -> Review:
     assert run is not None
     (score,) = run.evidence
     policy = await runtime.record_evidence(
-        EvidenceType.POLICY,
-        summary="Policy FR-7 requires human review above a 0.80 risk score.",
-        content_reference="policy://fraud/FR-7",
-        confidence=1.0,
+        EvidenceInput(
+            evidence_type=EvidenceType.POLICY,
+            summary="Policy FR-7 requires human review above a 0.80 risk score.",
+            content_reference="policy://fraud/FR-7",
+            confidence=1.0,
+        )
     )
     selected = "HUMAN_REVIEW" if state["risk_score"] >= threshold else "AUTO_APPROVE"
     await runtime.record_decision(
-        selected,
-        decision_type=DecisionType.ROUTING,
-        candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW", "DECLINE"],
-        evidence_ids=[score.id, policy.id],
-        factors=[
-            DecisionFactor(
-                name="fraud_risk_score",
-                value=state["risk_score"],
-                weight=0.8,
-                evidence_ids=[score.id],
-            ),
-            DecisionFactor(
-                name="review_threshold", value=threshold, weight=0.2, evidence_ids=[policy.id]
-            ),
-        ],
-        policy_references=["FR-7"],
-        confidence=0.93,
+        DecisionInput(
+            selected_action=selected,
+            decision_type=DecisionType.ROUTING,
+            candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW", "DECLINE"],
+            evidence_ids=[score.id, policy.id],
+            factors=[
+                DecisionFactor(
+                    name="fraud_risk_score",
+                    value=state["risk_score"],
+                    weight=0.8,
+                    evidence_ids=[score.id],
+                ),
+                DecisionFactor(
+                    name="review_threshold",
+                    value=threshold,
+                    weight=0.2,
+                    evidence_ids=[policy.id],
+                ),
+            ],
+            policy_references=["FR-7"],
+            confidence=0.93,
+        )
     )
     return {"route": selected}
 ```
@@ -100,7 +113,9 @@ with runtime.collect_runs() as runs:
 
 (decision,) = run.decisions
 for audience in (Audience.AUDITOR, Audience.END_USER):
-    explanation = await runtime.explain_decision(decision, audience=audience, run=run)
+    explanation = await runtime.explain_decision(
+        ExplanationRequest(decision=decision, audience=audience), run=run
+    )
 
 store = runtime.registry.require(ProvenanceStore)
 lineage = await store.lineage(str(run.evidence[0].id), context=run.execution.context)

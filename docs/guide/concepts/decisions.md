@@ -7,15 +7,24 @@ where the choice is made:
 
 ```python
 decision = await runtime.record_decision(
-    "HUMAN_REVIEW",
-    decision_type=DecisionType.ROUTING,
-    candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW", "AUTO_DECLINE"],
-    evidence_ids=[score.id, threshold.id],
-    factors=[
-        DecisionFactor(name="fraud_risk_score", value=0.91, weight=0.8, evidence_ids=[score.id]),
-        DecisionFactor(name="review_threshold", value=0.8, weight=0.2, evidence_ids=[threshold.id]),
-    ],
-    confidence=0.91,
+    DecisionInput(
+        selected_action="HUMAN_REVIEW",
+        decision_type=DecisionType.ROUTING,
+        candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW", "AUTO_DECLINE"],
+        evidence_ids=[score.id, threshold.id],
+        factors=[
+            DecisionFactor(
+                name="fraud_risk_score", value=0.91, weight=0.8, evidence_ids=[score.id]
+            ),
+            DecisionFactor(
+                name="review_threshold",
+                value=0.8,
+                weight=0.2,
+                evidence_ids=[threshold.id],
+            ),
+        ],
+        confidence=0.91,
+    )
 )
 ```
 
@@ -86,7 +95,9 @@ with `collect_runs` and pass both to `explain_decision`:
 with runtime.collect_runs() as runs:
     await graph.ainvoke(payload)
 (run,) = runs
-explanation = await runtime.explain_decision(run.decisions[-1], audience=Audience.AUDITOR, run=run)
+explanation = await runtime.explain_decision(
+    ExplanationRequest(decision=run.decisions[-1], audience=Audience.AUDITOR), run=run
+)
 ```
 
 `explain_decision` gathers the evidence the decision and its factors reference

@@ -27,7 +27,10 @@ paused, resumed = runs
 assert resumed.execution.continuation_of == paused.run_id
 
 await runtime.record_human_interaction(
-    HumanInteractionType.APPROVAL, actor_reference="reviewer:ana", run=resumed
+    HumanInteractionInput(
+        interaction_type=HumanInteractionType.APPROVAL, actor_reference="reviewer:ana"
+    ),
+    run=resumed,
 )
 ```
 

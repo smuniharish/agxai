@@ -100,7 +100,7 @@ skills, so you can leave them out.
 
     ```text
     PASS  Python <installed version> (3.12 or newer required)
-    PASS  agxai <installed version> (1.x expected by this skill)
+    PASS  agxai <installed version> (2.x expected by this skill)
     ...
     All checks passed.
     ```

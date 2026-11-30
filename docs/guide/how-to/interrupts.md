@@ -96,7 +96,7 @@ are still recorded. Checkpoint records, `continuation_of`, and static
 breakpoints need the state reads: without them, a run that stops at a
 breakpoint is recorded as `completed`. To link checkpoints yourself, for example
 from a system that is not a LangGraph checkpointer, call
-`runtime.record_checkpoint(checkpoint_id, parent_checkpoint_id=..., restored=..., run=run)`.
+`runtime.record_checkpoint(CheckpointInput(checkpoint_id=..., parent_checkpoint_id=..., restored=...), run=run)`.
 
 ## Record approvals made outside the graph
 
@@ -105,9 +105,11 @@ record it on the run it belongs to:
 
 ```python
 await runtime.record_human_interaction(
-    HumanInteractionType.APPROVAL,
-    actor_reference="reviewer:ana.lopez",
-    response_reference="case-tool://cases/8841/approval",
+    HumanInteractionInput(
+        interaction_type=HumanInteractionType.APPROVAL,
+        actor_reference="reviewer:ana.lopez",
+        response_reference="case-tool://cases/8841/approval",
+    ),
     run=run,
 )
 ```

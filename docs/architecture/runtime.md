@@ -16,7 +16,13 @@ and semantic records such as `run.evidence` and `run.decisions`.
   from a config mapping (`metadata` / `configurable`, compatible with LangChain),
   records a `running` `Execution`, and emits
   `execution.started`. `continuation_of` names the run this one continues.
-- **`record_*` methods** create one canonical record each. Execution records
+- **`record_*` methods** each take one [request model](../api/inputs.md), such
+  as `DecisionInput`, and create one canonical record from it. Every method
+  follows the same pipeline: the request is validated when it is constructed;
+  the runtime resolves the run (`run=` or `current_run`) and takes the
+  `ExecutionContext` from it; it generates the record's `id` and `timestamp`;
+  it sanitizes `metadata` and other free-form values; and it records the
+  result through the shared path described below. Execution records
   (nodes, state changes, tools, retrievals, checkpoints, human interactions)
   are added to the `Execution` and emitted as events, unless the
   [capture policy](../guide/concepts/policies.md#capture-policy) drops them. Semantic
