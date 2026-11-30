@@ -11,7 +11,12 @@ from concurrent.futures import Future
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-from ..core._operations import operation_is_active, operation_scope, wait_for_shared_future
+from ..core._operations import (
+    operation_is_active,
+    operation_scope,
+    wait_for_shared_future,
+    wait_protected,
+)
 from ..core.contracts import ObservabilityProvider
 from ..policy import sanitize_model
 from .errors import AdapterClosedError, ObservabilityAdapterError, OptionalDependencyError
@@ -185,11 +190,11 @@ class ObservabilityAdapter(ObservabilityProvider):
         assert drained is not None
         task = asyncio.create_task(self._finish_close(result, drained))
         try:
-            await asyncio.shield(task)
+            await wait_protected(task)
         except asyncio.CancelledError:
             while not task.done():
                 try:
-                    await asyncio.shield(task)
+                    await wait_protected(task)
                 except asyncio.CancelledError:
                     continue
                 except Exception:

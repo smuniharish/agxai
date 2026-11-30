@@ -39,10 +39,20 @@ async def wait_for_shared_future(result: Future[None]) -> None:
     """Wait without allowing a cancelled caller to cancel shared work."""
     waiter = asyncio.wrap_future(result)
     try:
-        await asyncio.shield(waiter)
+        await wait_protected(waiter)
     except asyncio.CancelledError:
         waiter.add_done_callback(_consume_cancelled_waiter)
         raise
+
+
+async def wait_protected(future: asyncio.Future[None]) -> None:
+    """Await ``future`` without letting caller cancellation cancel it.
+
+    Unlike `asyncio.shield`, a cancelled caller does not make Python 3.14+
+    report the future's later failure as unhandled; callers retrieve it.
+    """
+    await asyncio.wait((future,))
+    future.result()
 
 
 def _consume_cancelled_waiter(future: asyncio.Future[None]) -> None:

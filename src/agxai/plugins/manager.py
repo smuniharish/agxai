@@ -8,7 +8,12 @@ import threading
 from concurrent.futures import Future
 from typing import TYPE_CHECKING
 
-from agxai.core._operations import operation_is_active, operation_scope, wait_for_shared_future
+from agxai.core._operations import (
+    operation_is_active,
+    operation_scope,
+    wait_for_shared_future,
+    wait_protected,
+)
 from agxai.core.models import (
     AttributionResult,
     Decision,
@@ -132,11 +137,11 @@ class PluginManager:
         plugins = tuple(reversed(self.plugins))
         task = asyncio.create_task(self._finish_close(result, drained, plugins))
         try:
-            await asyncio.shield(task)
+            await wait_protected(task)
         except asyncio.CancelledError:
             while not task.done():
                 try:
-                    await asyncio.shield(task)
+                    await wait_protected(task)
                 except asyncio.CancelledError:
                     continue
                 except Exception:
