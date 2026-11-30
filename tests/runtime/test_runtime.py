@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
 from agxai import (
     AttributionEngine,
@@ -70,6 +71,7 @@ from tests.helpers import (
     FailingStore,
     RecordingObservability,
     RecordingPlugin,
+    evolve,
     execution,
     executions,
     explanation_context,
@@ -204,9 +206,9 @@ async def test_static_breakpoints_record_the_pending_nodes() -> None:
     (interaction,) = paused.execution.human_interactions
     assert paused.execution.status is ExecutionStatus.INTERRUPTED
     assert interaction.request_reference is None
-    assert interaction.metadata == {"pending_nodes": ["tools"]}
+    assert interaction.metadata == {"pending_nodes": ("tools",)}
     assert failed.execution.status is ExecutionStatus.FAILED
-    assert failed.execution.human_interactions == []
+    assert failed.execution.human_interactions == ()
 
 
 async def test_continuation_links_the_resumed_run_but_never_itself() -> None:
@@ -315,7 +317,7 @@ async def test_no_transition_is_recorded_when_nothing_is_selected() -> None:
         await runtime.record_state_delta(StateDeltaInput(node_id="node", before={}, after={"a": 1}))
         is None
     )
-    assert run.execution.state_transitions == []
+    assert run.execution.state_transitions == ()
 
 
 async def test_unequal_raw_values_with_equal_captures_are_not_changes() -> None:
@@ -457,18 +459,18 @@ async def test_recording_apis_build_canonical_artifacts() -> None:
 
     assert evidence.quality == 0.8
     assert evidence.metadata == {"token": REDACTED}
-    assert decision.policy_references == ["policy-7"]
+    assert decision.policy_references == ("policy-7",)
     assert decision.uncertainty == 0.1
-    assert run.evidence == [evidence]
-    assert run.decisions == [decision]
+    assert run.evidence == (evidence,)
+    assert run.decisions == (decision,)
     assert plugin.artifacts == [evidence, decision, memory]
-    assert run.execution.tools == [tool]
-    assert run.execution.retrievals == [retrieval]
-    assert run.execution.memory == [memory]
-    assert run.execution.nodes == [node]
+    assert run.execution.tools == (tool,)
+    assert run.execution.retrievals == (retrieval,)
+    assert run.execution.memory == (memory,)
+    assert run.execution.nodes == (node,)
     assert node.ended_at is not None
     assert node.attempt == 2
-    assert run.execution.human_interactions == [interaction]
+    assert run.execution.human_interactions == (interaction,)
     store = runtime.registry.require(ProvenanceStore)
     assert await store.get(str(link.id), context=link.context) == link
     assert len(await stored(runtime, item_type=NodeExecutionEvent)) == 1
@@ -540,7 +542,7 @@ async def test_record_artifact_validates_the_run() -> None:
     captured = await runtime.record_artifact(own, run=run)
     assert captured == own
     assert captured is not own
-    assert run.artifacts == [captured]
+    assert run.artifacts == (captured,)
     with pytest.raises(ValueError, match="does not match"):
         await runtime.record_artifact(foreign, run=run)
 
@@ -554,7 +556,7 @@ async def test_record_artifact_rejects_records_that_have_their_own_recorders() -
     memory = await runtime.record_memory(
         MemoryInput(memory_id="m", operation=MemoryOperation.READ), run=run
     )
-    recorded = list(run.artifacts)
+    recorded = run.artifacts
 
     # Caller-built copies would bypass the runtime-owned ID, timestamp, and context.
     for forged in (
@@ -567,7 +569,7 @@ async def test_record_artifact_rejects_records_that_have_their_own_recorders() -
 
     assert run.artifacts == recorded
     assert [item.summary for item in run.evidence if item.id == genuine.id] == [None]
-    assert plugin.artifacts == recorded
+    assert plugin.artifacts == list(recorded)
 
 
 async def test_external_artifacts_are_copied_sanitized_and_scoped_to_the_full_run() -> None:
@@ -778,8 +780,8 @@ async def test_capture_policy_can_drop_events() -> None:
     )
     await runtime.finish_run(run)
 
-    assert run.execution.state_transitions == []
-    assert (await executions(runtime))[0].state_transitions == []
+    assert run.execution.state_transitions == ()
+    assert (await executions(runtime))[0].state_transitions == ()
     assert await stored(runtime, item_type=StateTransitionEvent) == []
     assert [event.event_type for event in observer.events] == [
         "execution.started",
@@ -798,7 +800,7 @@ async def test_events_whose_capture_policy_fails_are_not_captured() -> None:
 
     await runtime.record_tool(ToolExecutionInput(tool_name="search"), run=run)
 
-    assert run.execution.tools == []
+    assert run.execution.tools == ()
     assert await stored(runtime, item_type=ToolExecutionEvent) == []
     assert all(isinstance(error, RuntimeError) for error in runtime.errors)
 
@@ -883,7 +885,7 @@ async def test_strict_mode_requires_sinks_and_plugins() -> None:
 
     with pytest.raises(XAIInstrumentationError, match="plugin"):
         await runtime.record_evidence(EvidenceInput(evidence_type="rule"), run=run)
-    assert run.artifacts == []
+    assert run.artifacts == ()
 
     runtime.plugins.add(RecordingPlugin())
     assert await runtime.record_evidence(EvidenceInput(evidence_type="rule"), run=run)
@@ -919,7 +921,7 @@ async def test_explain_assembles_attribution_policy_and_engine_output() -> None:
     assert explanation.audience == "auditor"
     assert explanation.summary == "The routing decision selected 'HUMAN_REVIEW'."
     assert explanation.contributing_factors
-    assert explanation.disclosure == ["Private memory and raw content are withheld by default."]
+    assert explanation.disclosure == ("Private memory and raw content are withheld by default.",)
 
 
 async def test_explain_reuses_supplied_attribution() -> None:
@@ -1032,18 +1034,25 @@ async def test_external_explanation_context_uses_runtime_redaction_before_llm(
     runtime.register(ExplanationEngine, LLMExplanationEngine(RunnableLambda(respond), enabled=True))
     original = explanation_context()
     assert original.decision is not None
-    original.decision.selected_action = "account CUST-98321"
-    original.evidence[0].summary = "customer CUST-98321"
+    original = evolve(
+        original,
+        decision__selected_action="account CUST-98321",
+        evidence__0__summary="customer CUST-98321",
+    )
     if deny_action:
-        original.policies.append(
-            PolicyDecision(
-                context=original.execution.context,
-                policy_id="deny-action",
-                action=PolicyAction.EXPOSE,
-                allowed=True,
-                denied_fields={"selected_action"},
-                withhold_related=False,
-            )
+        original = evolve(
+            original,
+            policies=(
+                *original.policies,
+                PolicyDecision(
+                    context=original.execution.context,
+                    policy_id="deny-action",
+                    action=PolicyAction.EXPOSE,
+                    allowed=True,
+                    denied_fields={"selected_action"},
+                    withhold_related=False,
+                ),
+            ),
         )
 
     result = await runtime.explain(original)
@@ -1051,6 +1060,7 @@ async def test_external_explanation_context_uses_runtime_redaction_before_llm(
     assert "CUST-98321" not in result.model_dump_json()
     assert "CUST-98321" not in prompts[0]
     assert ("account" in result.summary) is not deny_action
+    assert original.decision is not None
     assert original.decision.selected_action == "account CUST-98321"
 
 
@@ -1190,7 +1200,7 @@ async def test_explain_decision_uses_the_run_and_its_referenced_evidence() -> No
         await runtime.explain_decision(ExplanationRequest(decision_id=decision.id), run=other)
 
 
-async def test_runtime_rejects_foreign_and_forged_runs_and_ignores_snapshot_changes() -> None:
+async def test_runtime_rejects_foreign_and_forged_runs_and_snapshot_changes() -> None:
     plugin = RecordingPlugin()
     owner = make_runtime()
     other = XAIRuntime(application_id="app", tenant_id="tenant", plugins=(plugin,))
@@ -1200,11 +1210,13 @@ async def test_runtime_rejects_foreign_and_forged_runs_and_ignores_snapshot_chan
     with pytest.raises(ValueError, match="owned"):
         await other.record_artifact(artifact, run=run)
     with pytest.raises(ValueError, match="owned"):
-        await owner.record_artifact(artifact, run=Run(run.execution.model_copy(deep=True)))
+        await owner.record_artifact(artifact, run=Run(run.execution))
 
     snapshot = run.execution
-    snapshot.context.tenant_id = "other"
-    snapshot.status = ExecutionStatus.FAILED
+    with pytest.raises(ValidationError, match="frozen"):
+        snapshot.context.tenant_id = "other"  # pyrefly: ignore[read-only]
+    with pytest.raises(ValidationError, match="frozen"):
+        snapshot.status = ExecutionStatus.FAILED  # pyrefly: ignore[read-only]
     recorded = await owner.record_artifact(artifact, run=run)
 
     assert run.execution.context.tenant_id == "tenant"
@@ -1845,7 +1857,7 @@ async def test_record_artifact_rejects_unsupported_models() -> None:
         await runtime.record_artifact(run.execution, run=run)  # pyrefly: ignore[bad-argument-type]
 
     assert plugin.artifacts == []
-    assert run.artifacts == []
+    assert run.artifacts == ()
 
 
 async def test_record_artifact_rejects_scopes_altered_by_redaction() -> None:
@@ -1896,7 +1908,7 @@ async def test_runtime_withhold_related_policy_survives_sanitization() -> None:
     assert result.summary == "Explanation withheld by policy."
 
 
-async def test_returned_records_and_run_views_are_independent_copies() -> None:
+async def test_recorded_records_are_immutable_and_shared_by_run_views() -> None:
     plugin = RecordingPlugin()
     runtime = XAIRuntime(plugins=(plugin,))
     run = await runtime.start_run()
@@ -1918,33 +1930,40 @@ async def test_returned_records_and_run_views_are_independent_copies() -> None:
     )
     recorded = await runtime.record_artifact(policy(run.execution.context), run=run)
 
-    evidence.summary = "changed"
-    evidence.metadata["tags"].append("b")  # pyrefly: ignore[missing-attribute]
-    decision.selected_action = "APPROVE"
-    decision.candidate_actions.clear()
+    for record, field in (
+        (evidence, "summary"),
+        (decision, "selected_action"),
+        (tool, "tool_name"),
+        (memory, "memory_id"),
+        (recorded, "allowed"),
+    ):
+        with pytest.raises(ValidationError, match="frozen"):
+            setattr(record, field, "changed")
+    with pytest.raises(TypeError):
+        evidence.metadata["tags"] = ()  # pyrefly: ignore[unsupported-operation]
+    with pytest.raises(AttributeError):
+        evidence.metadata["tags"].append("b")  # pyrefly: ignore[missing-attribute]
+    with pytest.raises(AttributeError):
+        decision.candidate_actions.clear()  # pyrefly: ignore[missing-attribute]
     factor_value = decision.factors[0].value
-    assert isinstance(factor_value, dict)
-    factor_value["raw"].append(2)  # pyrefly: ignore[missing-attribute]
-    tool.tool_name = "changed"
-    memory.memory_id = "changed"
-    recorded.allowed = False
-    run.evidence[0].summary = "changed"
-    run.decisions[0].evidence_ids.clear()
-    run.artifacts.clear()
-    run.execution.tools.clear()
-    plugin.artifacts[1].selected_action = "APPROVE"  # pyrefly: ignore[missing-attribute]
+    assert isinstance(factor_value, Mapping)
+    with pytest.raises(AttributeError):
+        factor_value["raw"].append(2)  # pyrefly: ignore[missing-attribute]
 
-    assert run.evidence[0].summary == "kept"
-    assert run.evidence[0].metadata == {"tags": ["a"]}
-    kept = run.decisions[0]
-    assert (kept.selected_action, kept.candidate_actions) == ("REVIEW", ["REVIEW", "APPROVE"])
-    assert kept.evidence_ids == [evidence.id]
-    assert kept.factors[0].value == {"raw": [1]}
-    assert [item.tool_name for item in run.execution.tools] == ["search"]
-    assert [item.memory_id for item in run.execution.memory] == ["m"]
-    assert len(run.artifacts) == 4
-    assert [type(item) for item in run.artifacts] == [type(item) for item in plugin.artifacts]
-    assert run.artifacts[-1] == recorded.model_copy(update={"allowed": True})
+    assert run.evidence == (evidence,)
+    assert run.evidence[0] is evidence
+    assert run.decisions[0] is decision
+    assert run.execution.tools[0] is tool
+    assert run.execution.memory[0] is memory
+    assert run.artifacts[-1] is recorded
+    assert list(run.artifacts) == plugin.artifacts
+    assert run.execution is run.execution
+    before = run.execution
+    await runtime.record_tool(ToolExecutionInput(tool_name="lookup"), run=run)
+    assert run.execution is not before
+    assert [item.tool_name for item in before.tools] == ["search"]
+    assert [item.tool_name for item in run.execution.tools] == ["search", "lookup"]
+    assert run.execution.tools[0] is tool
     explanation = await runtime.explain_decision(
         ExplanationRequest(decision_id=decision.id), run=run
     )
@@ -1993,6 +2012,6 @@ async def test_custom_state_capture_receives_read_only_sanitized_json() -> None:
         before_seen["items"] = ()  # pyrefly: ignore[unsupported-operation]
     assert transition is not None
     assert [(c.path, c.before, c.after) for c in transition.changes] == [
-        ("items", [], [1, {"k": "v"}])
+        ("items", (), (1, {"k": "v"}))
     ]
     await runtime.close()

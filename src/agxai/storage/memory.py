@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
 from ..core.contracts import ProvenanceStore, StoreQuery
@@ -68,10 +68,9 @@ def _scope(context: ExecutionContext) -> _Scope:
 
 @dataclass(frozen=True, slots=True)
 class _Record:
-    """A stored record: its dumped data plus the fields the indexes and ordering need."""
+    """A stored record plus the fields the indexes and ordering need."""
 
-    model: type[Execution | ProvenanceLink | XAIEvent]
-    data: dict[str, Any]
+    item: StoredItem
     record_id: str
     scope: _Scope
     order: tuple[datetime, int, str]
@@ -84,8 +83,7 @@ class _Record:
         if isinstance(item, ProvenanceLink):
             endpoints = ((scope, str(item.target_id)), (scope, str(item.source_id)))
         return cls(
-            model=type(item),
-            data=item.model_dump(),
+            item=item,
             record_id=record_id(item),
             scope=scope,
             order=(item.timestamp, getattr(item, "sequence", -1), str(item.id)),
@@ -94,20 +92,17 @@ class _Record:
 
     @property
     def key(self) -> _Key:
-        return (self.scope, self.model.__name__, self.record_id)
+        return (self.scope, type(self.item).__name__, self.record_id)
 
     @property
     def tenant(self) -> tuple[str, str]:
         return self.scope[:2]
 
-    def load(self) -> StoredItem:
-        return cast("StoredItem", self.model.model_validate(self.data))
-
 
 class InMemoryProvenanceStore(ProvenanceStore):
     """The default store: thread-safe and indexed, for development, tests, and ephemeral runs.
 
-    Mutating a live `Execution` or a returned record never changes stored data.
+    Records are immutable, so the store keeps and returns them without copying.
     The store can be shared across threads and event loops. Records are kept
     until `delete_run` removes them or the process exits.
     """
@@ -137,17 +132,17 @@ class InMemoryProvenanceStore(ProvenanceStore):
             self._index(key, record)
 
     async def get(self, entity_id: str, *, context: ExecutionContext) -> StoredItem | None:
-        """Return a copy of the record whose ``id`` is ``entity_id`` in the context's run."""
+        """Return the record whose ``id`` is ``entity_id`` in the context's run."""
         with self._lock:
             self._ensure_open()
             keys = self._by_id.get((_scope(context), entity_id), ())
             matches = [self._records[key] for key in keys]
         if len(matches) > 1:
             raise LookupError("entity ID is ambiguous; use an isolation-aware query")
-        return matches[0].load() if matches else None
+        return matches[0].item if matches else None
 
     async def query(self, query: StoreQuery) -> AsyncIterator[StoredItem]:
-        """Yield copies of the records matching a `StoreFilter`."""
+        """Yield the records matching a `StoreFilter`."""
         with self._lock:
             self._ensure_open()
             if not isinstance(query, StoreFilter):
@@ -160,11 +155,11 @@ class InMemoryProvenanceStore(ProvenanceStore):
             records = [
                 record
                 for record in map(self._records.__getitem__, keys)
-                if query.item_type is None or issubclass(record.model, query.item_type)
+                if query.item_type is None or isinstance(record.item, query.item_type)
             ]
         records.sort(key=lambda record: record.order)
         for record in records[query.offset : query.offset + query.limit]:
-            yield record.load()
+            yield record.item
 
     async def parents(
         self,
@@ -208,7 +203,7 @@ class InMemoryProvenanceStore(ProvenanceStore):
             self._ensure_open()
             records = [self._records[key] for key in index.get((_scope(context), entity_id), ())]
         records.sort(key=lambda record: record.order)
-        return tuple(cast("ProvenanceLink", record.load()) for record in records)
+        return tuple(cast("ProvenanceLink", record.item) for record in records)
 
     def _index(self, key: _Key, record: _Record) -> None:
         self._by_id[(record.scope, record.record_id)].add(key)

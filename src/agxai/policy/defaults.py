@@ -308,7 +308,7 @@ def _sanitize_model_member(
         return _sanitize_model(value, depth, active, options)
     if isinstance(value, Mapping):
         return _sanitize_mapping(value, 0, {id(value)}, options)
-    if isinstance(value, list | tuple | set | frozenset):
+    if isinstance(value, list | tuple | frozenset):
         if id(value) in active:
             raise ValueError("canonical model contains a cycle")
         active.add(id(value))
@@ -318,8 +318,6 @@ def _sanitize_model_member(
                 return items
             if isinstance(value, tuple):
                 return tuple(items)
-            if isinstance(value, set):
-                return set(items)
             return frozenset(items)
         finally:
             active.remove(id(value))

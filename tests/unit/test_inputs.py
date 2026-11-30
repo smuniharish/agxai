@@ -288,13 +288,14 @@ async def test_recorded_records_are_isolated_from_the_request_and_caller() -> No
     retrieval = await runtime.record_retrieval(retrieval_request, run=run)
     value["raw"].append(2)
     metadata["nested"]["k"] = "changed"
-    decision.metadata["nested"]["k"] = "changed via record"  # pyrefly: ignore[unsupported-operation]
+    with pytest.raises(TypeError):
+        decision.metadata["nested"]["k"] = "changed via record"  # pyrefly: ignore[unsupported-operation]
 
-    assert decision.factors[0].value == {"raw": [1]}
-    assert retrieval.documents[0].metadata == _metadata()
-    assert run.decisions[0].metadata == _metadata()
+    assert decision.factors[0].value == {"raw": (1,)}
+    assert retrieval.documents[0].metadata == _frozen_metadata()
+    assert run.decisions[0].metadata == _frozen_metadata()
     assert decision_request.metadata == _frozen_metadata()
-    assert run.execution.retrievals == [retrieval]
+    assert run.execution.retrievals == (retrieval,)
     await runtime.close()
 
 

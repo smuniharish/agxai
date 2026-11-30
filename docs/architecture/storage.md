@@ -48,8 +48,8 @@ with the same semantics.
 `InMemoryProvenanceStore` needs no setup:
 
 - **Thread-safe.** Synchronous and asynchronous calls can share it.
-- **Copy-safe.** Mutating a live or returned record never changes the stored
-  one.
+- **Copy-free.** Records are immutable, so it keeps and returns them as
+  written, without copying.
 - **Deterministic.** Query results are sorted by timestamp, event sequence,
   and ID.
 

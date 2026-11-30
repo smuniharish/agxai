@@ -143,19 +143,22 @@ through; `with_config(...)` returns an instrumented wrapper.
 
 ## Runs
 
-`Run` is the handle of one execution. Only the runtime changes it; each
-property returns a copy taken when read:
+`Run` is the handle of one execution. Only the runtime changes it. Records
+are immutable, so each property returns the run's own records without copying
+them:
 
 | Member | Contents |
 | --- | --- |
 | `run_id` | The run's UUID |
 | `execution` | The run's `Execution` |
-| `evidence`, `decisions` | Evidence and decisions recorded in the run |
-| `artifacts` | Every semantic record delivered to plugins |
+| `evidence`, `decisions` | Tuples of the evidence and decisions recorded in the run |
+| `artifacts` | Tuple of every semantic record delivered to plugins |
 
 ## Records
 
-Every record is a strict Pydantic model with `schema_version` `"2.0.0"`.
+Every record is a strict, deeply immutable Pydantic model with
+`schema_version` `"2.0.0"`: collections are tuples, metadata is a read-only
+mapping, and `record.model_copy(update={...})` returns a validated changed copy.
 Top-level records have an `id`, a `timestamp`, and a `context`
 (`ExecutionContext`: `application_id`, `tenant_id`, `graph_id`, `run_id`,
 `thread_id`, `trace_id`, `checkpoint_id`, `metadata`).

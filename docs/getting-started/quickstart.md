@@ -141,7 +141,7 @@ Output:
 {'amount': 9200.0, 'risk_score': 0.91, 'route': 'HUMAN_REVIEW'}
 ['score_risk: completed', 'route: completed']
 The routing decision selected 'HUMAN_REVIEW'.
-['Selected action: HUMAN_REVIEW.', 'Alternatives considered: AUTO_APPROVE.', 'Decision confidence: 0.93.']
+('Selected action: HUMAN_REVIEW.', 'Alternatives considered: AUTO_APPROVE.', 'Decision confidence: 0.93.')
 ```
 
 The graph's output is unchanged. Alongside it, the run recorded an `Execution`

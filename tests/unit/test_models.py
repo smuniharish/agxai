@@ -1,4 +1,7 @@
+import copy
 import json
+import pickle
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, cast
 
@@ -14,9 +17,9 @@ from agxai.core import (
     CaptureMode,
     CheckpointEvent,
     CheckpointReference,
+    Decision,
     DecisionFactor,
     Evidence,
-    EvidenceType,
     ExceptionEvent,
     Execution,
     ExecutionCompletedEvent,
@@ -112,14 +115,114 @@ def test_non_finite_floats_are_rejected(value: float) -> None:
         Evidence(evidence_type="rule", context=context(), confidence=value)
 
 
-def test_unknown_fields_and_invalid_assignments_are_rejected() -> None:
+def test_unknown_fields_are_rejected() -> None:
     with pytest.raises(ValidationError):
         ExecutionContext.model_validate(
             {"application_id": "a", "tenant_id": "t", "graph_id": "g", "unknown": 1}
         )
-    evidence = Evidence(evidence_type=EvidenceType.RULE, context=context())
+
+
+def _nested_decision() -> Decision:
+    return Decision(
+        context=context(metadata={"tags": ["a"]}),
+        decision_type="routing",
+        selected_action="REVIEW",
+        candidate_actions=["REVIEW", "APPROVE"],
+        factors=[DecisionFactor(name="score", value={"raw": [1, {"k": "v"}]})],
+        metadata={"nested": {"items": [1, 2]}},
+    )
+
+
+def test_canonical_records_are_deeply_immutable() -> None:
+    decision = _nested_decision()
+    before = decision.model_dump_json()
+    factor_value = decision.factors[0].value
+    assert isinstance(factor_value, Mapping)
+
+    with pytest.raises(ValidationError, match="frozen"):
+        decision.selected_action = "APPROVE"  # pyrefly: ignore[read-only]
+    with pytest.raises(ValidationError, match="frozen"):
+        decision.context.tenant_id = "other"  # pyrefly: ignore[read-only]
+    with pytest.raises(ValidationError, match="frozen"):
+        decision.factors[0].weight = 2  # pyrefly: ignore[read-only]
+    for mutate in (
+        lambda: decision.candidate_actions.append("X"),  # pyrefly: ignore[missing-attribute]
+        lambda: decision.metadata["nested"]["items"].append(3),  # pyrefly: ignore[bad-index, missing-attribute, unsupported-operation]
+        lambda: factor_value["raw"][1].update(k="changed"),  # pyrefly: ignore[bad-index, missing-attribute, unsupported-operation]
+        lambda: decision.context.metadata["tags"].append("b"),  # pyrefly: ignore[missing-attribute]
+    ):
+        with pytest.raises(AttributeError):
+            mutate()
+    with pytest.raises(TypeError):
+        decision.metadata["new"] = 1  # pyrefly: ignore[unsupported-operation]
+    with pytest.raises(TypeError):
+        factor_value["raw"][1]["k"] = "changed"  # pyrefly: ignore[bad-index, unsupported-operation]
+    assert decision.model_dump_json() == before
+
+
+def test_policy_field_sets_are_frozen_and_serialized_sorted() -> None:
+    policy = PolicyDecision(
+        context=context(),
+        policy_id="p",
+        action=PolicyAction.EXPOSE,
+        allowed=True,
+        denied_fields={"b", "a"},
+    )
+
+    assert policy.denied_fields == frozenset({"a", "b"})
+    assert json.loads(policy.model_dump_json())["denied_fields"] == ["a", "b"]
+
+
+def test_caller_data_given_to_a_record_cannot_change_it() -> None:
+    metadata: dict[str, Any] = {"nested": {"items": [1]}}
+    actions = ["REVIEW"]
+    decision = Decision(
+        context=context(),
+        decision_type="routing",
+        selected_action="REVIEW",
+        candidate_actions=actions,
+        metadata=metadata,
+    )
+
+    metadata["nested"]["items"].append(2)
+    actions.append("APPROVE")
+
+    assert decision.metadata == {"nested": {"items": (1,)}}
+    assert decision.candidate_actions == ("REVIEW",)
+
+
+def test_immutable_records_round_trip_hash_copy_and_pickle_by_value() -> None:
+    decision = _nested_decision()
+    dumped = decision.model_dump()
+
+    assert json.loads(decision.model_dump_json())["metadata"] == {"nested": {"items": [1, 2]}}
+    assert dumped["metadata"] == {"nested": {"items": [1, 2]}}
+    assert type(dumped["metadata"]) is dict
+    assert Decision.model_validate_json(decision.model_dump_json()) == decision
+    assert Decision.model_validate(dumped) == decision
+    assert hash(Decision.model_validate(dumped)) == hash(decision)
+    assert copy.deepcopy(decision) == decision
+    assert pickle.loads(pickle.dumps(decision)) == decision  # noqa: S301 - the test's own data
+    schema = Decision.model_json_schema()["properties"]
+    assert schema["candidate_actions"]["type"] == "array"
+    assert schema["metadata"]["type"] == "object"
+
+
+def test_model_copy_validates_updates_and_shares_unchanged_records() -> None:
+    decision = _nested_decision()
+
+    assert decision.model_copy() is decision
+    assert decision.model_copy(deep=True) is decision
+    updated = decision.model_copy(update={"candidate_actions": ["APPROVE"], "metadata": {"k": [1]}})
+    assert updated.candidate_actions == ("APPROVE",)
+    assert updated.metadata == {"k": (1,)}
+    with pytest.raises(AttributeError):
+        updated.metadata["k"].append(2)  # pyrefly: ignore[missing-attribute]
+    assert updated.factors[0] is decision.factors[0]
     with pytest.raises(ValidationError):
-        evidence.confidence = 2
+        decision.model_copy(update={"confidence": 2})
+    with pytest.raises(ValidationError):
+        decision.model_copy(update={"unknown": 1})
 
 
 def test_constrained_fields_are_validated() -> None:

@@ -183,22 +183,6 @@ class ProvenanceStoreContract(ABC):
 
         self._run(scenario)
 
-    def test_returned_records_are_independent_copies(self) -> None:
-        """Mutating a returned record never changes the stored one."""
-
-        async def scenario(store: ProvenanceStore) -> None:
-            context = _context()
-            record = _execution(context, ExecutionStatus.COMPLETED)
-            await store.write(record)
-
-            fetched = await store.get(str(record.id), context=context)
-            _check(isinstance(fetched, Execution), f"expected an Execution, got {fetched!r}")
-            fetched.metadata["mutated"] = True  # pyrefly: ignore[missing-attribute]
-            again = await store.get(str(record.id), context=context)
-            _check(again == record, "mutating a returned record changed the stored record")
-
-        self._run(scenario)
-
     def test_query_is_scoped_to_one_application_and_tenant(self) -> None:
         """`query` never returns another application's or tenant's records."""
 

@@ -13,15 +13,23 @@ explains what they mean.
 | Rule | Mechanism | Why |
 | --- | --- | --- |
 | Versioned | `schema_version: "2.0.0"` on every model | Stored records stay readable and migratable as the schema evolves. |
-| Strict | `extra="forbid"`, validation on assignment | Typos and unknown fields fail loudly instead of being stored silently. |
+| Strict | `extra="forbid"` | Typos and unknown fields fail loudly instead of being stored silently. |
+| Immutable | `frozen=True`, tuples for collections, `FrozenJson` for free-form values | A record never changes once it is built, so runs, stores, and plugins share it without copying. |
 | Finite numbers | `allow_inf_nan=False` | JSON and databases cannot represent NaN or infinity faithfully. |
 | Aware timestamps | `AwareDatetime`, UTC by default | Records from different hosts and timezones order correctly. |
 | Identified | UUID `id` and `timestamp` on every top-level record | Records can be referenced, deduplicated, and upserted. |
 | Scoped | `context: ExecutionContext` on every top-level record | Every query can be restricted to an application, tenant, and run. |
-| JSON-safe extension | `metadata: dict[str, JsonValue]` | Applications can attach data without breaking serialization. |
+| JSON-safe extension | `metadata: Mapping[str, FrozenJson]` | Applications can attach data without breaking serialization. |
 
-Sets serialize as sorted lists, so the same record always serializes to the
-same JSON.
+Records are deeply immutable: assigning a field raises `ValidationError`,
+collections are tuples, and metadata, factor values, and state snapshots are
+read-only mappings and tuples. Lists and dicts given to a record are copied,
+so changing them later does not change it. To derive a changed record, call
+`record.model_copy(update={...})`: unlike Pydantic's default, the update is
+validated, so the result is as valid and immutable as the original.
+
+Records serialize to plain JSON objects and arrays. Sets serialize as sorted
+lists, so the same record always serializes to the same JSON.
 
 ## Catalog
 

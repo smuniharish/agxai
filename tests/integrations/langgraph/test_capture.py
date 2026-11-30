@@ -364,7 +364,7 @@ async def test_retrievals_record_documents_by_reference() -> None:
     ] == [("doc-1", 1, 0.9, "kb://1"), ("kb://2", 2, 0.4, "kb://2"), ("3", 3, None, None)]
     assert "secret text" not in ok.model_dump_json()
     assert failed.retriever_id == "offline-index"
-    assert failed.documents == []
+    assert failed.documents == ()
     assert failed.metadata["error_type"] == "LookupError"
 
 

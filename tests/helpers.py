@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+from pydantic import BaseModel
 
 from agxai import (
     Decision,
@@ -94,6 +96,39 @@ def explanation_context(
         policies=[policy.model_copy(update={"context": ctx}) for policy in policies or []],
         audience=audience,
     )
+
+
+def evolve[T](value: T, /, **changes: Any) -> T:
+    """Return ``value`` with nested changes applied; records are immutable.
+
+    Each keyword is a path whose parts are separated by ``__``: field names,
+    mapping keys, or tuple indexes, as in ``decision__factors__0__value=1``.
+    """
+    grouped: dict[str, dict[str, Any]] = {}
+    for path, change in changes.items():
+        head, _, rest = path.partition("__")
+        grouped.setdefault(head, {})[rest] = change
+
+    def changed(current: Any, nested: dict[str, Any]) -> Any:
+        if "" in nested:
+            return nested[""]
+        return evolve(current, **nested)
+
+    if isinstance(value, BaseModel):
+        return value.model_copy(
+            update={head: changed(getattr(value, head), nested) for head, nested in grouped.items()}
+        )
+    if isinstance(value, tuple):
+        items = list(value)
+        for head, nested in grouped.items():
+            items[int(head)] = changed(items[int(head)], nested)
+        return type(value)(items)
+    if isinstance(value, Mapping):
+        mapping = dict(value)
+        for head, nested in grouped.items():
+            mapping[head] = changed(mapping.get(head), nested)
+        return mapping  # pyrefly: ignore[bad-return] - validated back into the record
+    raise TypeError(f"cannot evolve {type(value).__name__}")
 
 
 def linear_graph(*nodes: tuple[str, Any], state: type = State, **compile_kwargs: Any):

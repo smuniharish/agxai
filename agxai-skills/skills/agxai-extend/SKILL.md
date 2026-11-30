@@ -86,7 +86,8 @@ store first: the instrumentor's tests can then use it.
   key replaces it.
 - `query` must match subclasses: `item_type=XAIEvent` selects every event.
 - `delete_run` returns `0` for an unknown run; it must not raise.
-- Return new objects from reads. Callers may mutate them.
+- Records are immutable, so reads may return the written objects or rebuilt
+  equal ones.
 - Evidence and decisions never reach the store. Persist them with an
   `XAIPlugin` subclass if needed.
 - psycopg's async mode on Windows needs

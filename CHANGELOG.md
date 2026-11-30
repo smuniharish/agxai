@@ -51,10 +51,17 @@ records and their `schema_version` are unchanged.
 - `ExplanationRequest` takes `decision_id` instead of a `Decision`;
   `explain_decision` explains the decision as recorded in the run and raises
   `ValueError` if the run recorded no decision with that ID.
-- `record_*` methods return a copy of the record, and `Run.execution`,
-  `Run.artifacts`, `Run.evidence`, and `Run.decisions` return copies taken when
-  read; plugins receive their own copies. Changing them no longer changes the
-  run. `Run`'s constructor fields are private; only the runtime creates runs.
+- Canonical records are deeply immutable: models are frozen, list fields are
+  tuples, `PolicyDecision.allowed_fields`/`denied_fields` are frozensets, and
+  metadata, `DecisionFactor.value`, and `StateChange.before`/`.after` are
+  read-only `FrozenJson`. `model_copy(update=...)` validates the update.
+  Serialized JSON is unchanged.
+- `record_*` methods return the recorded record, and `Run.artifacts`,
+  `Run.evidence`, and `Run.decisions` return tuples of the run's own records,
+  shared rather than copied; `Run.execution` returns the current `Execution`,
+  rebuilt only after new records. Reading a large run no longer copies it.
+  `InMemoryProvenanceStore` keeps and returns records without copying them.
+  `Run`'s constructor fields are private; only the runtime creates runs.
 - `record_artifact` accepts only `AttributionResult`, `Explanation`, and
   `PolicyDecision`, and raises `TypeError` for evidence, decisions, and memory
   references, which must go through their `record_*` methods. Previously a

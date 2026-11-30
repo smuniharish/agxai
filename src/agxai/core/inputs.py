@@ -27,7 +27,7 @@ lists.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from typing import Annotated, Any, Self
 from uuid import UUID
 
@@ -38,12 +38,12 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
-    JsonValue,
     PlainSerializer,
     model_validator,
 )
 
 from ..policy.defaults import sanitize_value
+from ._frozen import FrozenValue, freeze, thaw
 from .models import (
     Audience,
     DecisionType,
@@ -55,62 +55,12 @@ from .models import (
     ToolStatus,
 )
 
-type FrozenJson = (
-    str | int | float | bool | tuple[FrozenJson, ...] | Mapping[str, FrozenJson] | None
-)
-"""JSON data with read-only containers: objects are read-only mappings, arrays are tuples."""
-
-
-class _FrozenDict(Mapping[str, Any]):
-    """A read-only mapping that, unlike ``MappingProxyType``, can be hashed, copied, and pickled."""
-
-    __slots__ = ("_data",)
-
-    def __init__(self, data: dict[str, Any]) -> None:
-        self._data = data
-
-    def __getitem__(self, key: str) -> Any:
-        return self._data[key]
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._data)
-
-    def __len__(self) -> int:
-        return len(self._data)
-
-    def __hash__(self) -> int:
-        return hash(frozenset(self._data.items()))
-
-    def __repr__(self) -> str:
-        return repr(self._data)
-
-    def __reduce__(self) -> tuple[type[_FrozenDict], tuple[dict[str, Any]]]:
-        return (_FrozenDict, (self._data,))
-
-
-def _freeze(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return _FrozenDict({key: _freeze(item) for key, item in value.items()})
-    if isinstance(value, tuple | list):
-        return tuple(_freeze(item) for item in value)
-    return value
-
-
-def _thaw(value: Any) -> JsonValue:
-    if isinstance(value, Mapping):
-        return {key: _thaw(item) for key, item in value.items()}
-    if isinstance(value, tuple | list):
-        return [_thaw(item) for item in value]
-    return value
-
-
-_FrozenValue = Annotated[FrozenJson, AfterValidator(_freeze), PlainSerializer(_thaw)]
 # Any mapping is accepted and converted to sanitized JSON, so values are `FrozenJson`.
-_FrozenMapping = Annotated[
+_SanitizedMapping = Annotated[
     Mapping[str, Any],
     BeforeValidator(sanitize_value),
-    AfterValidator(_freeze),
-    PlainSerializer(_thaw),
+    AfterValidator(freeze),
+    PlainSerializer(thaw),
 ]
 
 type Name = Annotated[str, Field(min_length=1)]
@@ -122,7 +72,7 @@ class InputModel(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
-    metadata: _FrozenMapping = Field(default={}, validate_default=True)
+    metadata: _SanitizedMapping = Field(default={}, validate_default=True)
     """Additional fields, held as sanitized, read-only JSON."""
 
 
@@ -153,7 +103,7 @@ class DecisionFactorInput(InputModel):
     """
 
     name: str
-    value: _FrozenValue = None
+    value: FrozenValue = None
     evidence_ids: tuple[UUID, ...] = ()
     weight: float | None = None
 
@@ -283,8 +233,8 @@ class StateDeltaInput(InputModel):
     """
 
     node_id: Name
-    before: _FrozenMapping | None = None
-    after: _FrozenMapping | None = None
+    before: _SanitizedMapping | None = None
+    after: _SanitizedMapping | None = None
 
 
 class ExplanationRequest(BaseModel):

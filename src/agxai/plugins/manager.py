@@ -77,7 +77,7 @@ class PluginManager:
         return plugin
 
     async def record(self, artifact: SemanticArtifact) -> None:
-        """Validate and sanitize ``artifact``, then deliver independent copies."""
+        """Validate and sanitize ``artifact``, then deliver it to every plugin."""
         plugins = self._start()
         try:
             with operation_scope(self):
@@ -93,9 +93,7 @@ class PluginManager:
                 if self._prepare is not None:
                     artifact = self._prepare(artifact)
                 artifact = sanitize_model(artifact)
-                await _call_all(
-                    plugins, lambda plugin: plugin.record(artifact.model_copy(deep=True))
-                )
+                await _call_all(plugins, lambda plugin: plugin.record(artifact))
         finally:
             self._finish()
 

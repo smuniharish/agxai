@@ -198,8 +198,8 @@ def test_the_extension_templates_pass_their_tests(tmp_path: Path) -> None:
     completed = pytest_run(EXTEND / "assets", tmp_path)
 
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    # 11 store-contract promises and 5 instrumentor checks.
-    assert "16 passed" in completed.stdout
+    # 10 store-contract promises and 5 instrumentor checks.
+    assert "15 passed" in completed.stdout
 
 
 def test_the_store_check_passes_a_conforming_store() -> None:
@@ -214,7 +214,7 @@ def test_the_store_check_passes_a_conforming_store() -> None:
 
     assert completed.returncode == 0, completed.stderr
     assert report["ok"] is True
-    assert len(report["results"]) == 11
+    assert len(report["results"]) == 10
 
 
 def test_the_store_check_names_a_broken_promise(tmp_path: Path) -> None:
@@ -232,7 +232,7 @@ def test_the_store_check_names_a_broken_promise(tmp_path: Path) -> None:
 
     assert completed.returncode == 1
     assert "FAIL  test_delete_run_removes_only_that_run_and_is_idempotent" in completed.stdout
-    assert completed.stdout.rstrip().endswith("1 of 11 promises broken.")
+    assert completed.stdout.rstrip().endswith("1 of 10 promises broken.")
 
 
 def test_the_store_check_rejects_an_unloadable_factory() -> None:

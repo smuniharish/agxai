@@ -105,15 +105,15 @@ def test_internal_audiences_see_the_basis_of_the_decision(audience: Audience) ->
 
     assert explanation.contributing_factors
     assert explanation.supporting_evidence
-    assert explanation.disclosure == []
+    assert explanation.disclosure == ()
 
 
 def test_end_users_see_the_outcome_but_never_the_score() -> None:
     explanation = explain(Audience.END_USER, CustomerSafePolicy())
 
     assert explanation.summary
-    assert explanation.contributing_factors == []
-    assert explanation.supporting_evidence == []
+    assert explanation.contributing_factors == ()
+    assert explanation.supporting_evidence == ()
     # Search the whole serialized explanation, so a leak through any field is caught.
     # The generated timestamp is excluded: its fractional seconds can hold any digits.
     assert str(SECRET_SCORE) not in explanation.model_dump_json(exclude={"timestamp"})
