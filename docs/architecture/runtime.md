@@ -45,9 +45,12 @@ so reads and records stay cheap however large the run grows.
   to plugins. Evidence, decisions, and memory references are rejected, because
   their `record_*` methods own their IDs, timestamps, and context.
 - **`finish_run(run, error, cancelled=..., interrupts=..., pending_nodes=...)`**
-  sets the final status, records the exception, the interrupts, or the nodes a
-  static breakpoint stopped before, emits the terminal event, and writes the
-  final `Execution`.
+  persists the final `Execution` before committing its terminal status to the
+  run or emitting the terminal event. If that write fails in fail-open mode,
+  the run remains `running`; strict and fail-closed modes raise. A failed
+  startup is not added to `collect_runs`; if its initial `Execution` was
+  persisted but startup then fails, the runtime best-effort writes it as
+  `failed`.
 
 A record added after a run has finished, such as an approval made outside the
 graph, rewrites the stored `Execution`, so the store never falls behind the

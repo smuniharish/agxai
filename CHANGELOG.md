@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-01
+
+### Fixed
+
+- Failed run startup no longer leaves an inaccessible `RUNNING` entry in
+  `collect_runs`. If startup fails after the initial execution was persisted,
+  the runtime attempts to mark it failed. `finish_run` persists a terminal
+  `Execution` before updating the run's status or emitting its terminal event;
+  when that write fails, the run remains `RUNNING` instead of reporting an
+  unpersisted terminal state.
+
 ## [2.0.0] - 2026-11-30
 
 ### Breaking
@@ -235,7 +246,8 @@ a disclosure policy. This release describes the complete public API.
 - Documentation built with Zensical, with a generated API reference, rendered
   architecture diagrams, and a link check over the built site.
 
-[Unreleased]: https://github.com/smuniharish/agxai/compare/v2.0.0...master
+[Unreleased]: https://github.com/smuniharish/agxai/compare/v2.0.1...master
+[2.0.1]: https://github.com/smuniharish/agxai/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/smuniharish/agxai/compare/v1.0.3...v2.0.0
 [1.0.3]: https://github.com/smuniharish/agxai/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/smuniharish/agxai/releases/tag/v1.0.2

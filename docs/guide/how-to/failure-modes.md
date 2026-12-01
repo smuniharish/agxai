@@ -52,6 +52,14 @@ not prove export, transaction commit, replication, or durable acknowledgment.
 The default in-memory store is ephemeral. Choose and independently verify a
 durable store and plugin if your application requires durable audit records.
 
+When the final `Execution` write fails, `finish_run` does not mark the in-memory
+run terminal or emit a terminal event. In fail-open mode it returns normally
+and leaves the run `running`; check `runtime.errors` and retry finalization after
+the store recovers. In strict and fail-closed modes the write failure is raised.
+A run whose startup fails is not returned or added to `collect_runs`; when its
+initial `Execution` was stored before a later startup failure, AGXAI attempts to
+mark that record failed.
+
 ## What counts as an instrumentation failure
 
 Store writes, observability emits, capture-policy evaluation, plugin delivery,

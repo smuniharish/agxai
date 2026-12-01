@@ -106,6 +106,7 @@ from .registry import Registry
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping, Sequence
+    from datetime import datetime
 
     from langchain_core.runnables import Runnable
 
@@ -217,9 +218,18 @@ class Run:
         with self._lock:
             self._added.setdefault(name, []).append(record)
 
-    def _update(self, **changes: object) -> Execution:
+    def _finish(
+        self,
+        status: ExecutionStatus,
+        ended_at: datetime,
+        exception: ExceptionEvent | None = None,
+    ) -> Execution:
         with self._lock:
-            self._execution = _unvalidated_copy(self._current(), changes)
+            if exception is not None:
+                self._added.setdefault("exceptions", []).append(exception)
+            self._execution = _unvalidated_copy(
+                self._current(), {"status": status, "ended_at": ended_at}
+            )
             return self._execution
 
     def _next_sequence(self) -> int:
@@ -688,15 +698,29 @@ class XAIRuntime:
             continuation_of=None if continuation_of == context.run_id else continuation_of,
         )
         run = Run(execution)
+        execution_written = False
+        try:
+            execution_written = await self._write(execution)
+            await self._event(
+                ExecutionStartedEvent(context=execution.context, sequence=run._next_sequence())
+            )
+        except BaseException:
+            if execution_written:
+                failed = _unvalidated_copy(
+                    execution, {"status": ExecutionStatus.FAILED, "ended_at": utc_now()}
+                )
+                try:
+                    await self._write(failed)
+                except Exception as cleanup_error:
+                    logger.warning(
+                        "could not persist failed startup state: %s", type(cleanup_error).__name__
+                    )
+            raise
         with self._run_lock:
             self._run_scopes[run] = _scope(context)
         collector = _run_collector.get()
         if collector is not None and collector[0] is self:
             collector[1].append(run)
-        await self._write(execution)
-        await self._event(
-            ExecutionStartedEvent(context=execution.context, sequence=run._next_sequence())
-        )
         return run
 
     async def finish_run(
@@ -749,11 +773,17 @@ class XAIRuntime:
                     ),
                     run=run,
                 )
-            await self._write(run._update(status=ExecutionStatus.INTERRUPTED, ended_at=utc_now()))
+            ended_at = utc_now()
+            execution = _unvalidated_copy(
+                run.execution, {"status": ExecutionStatus.INTERRUPTED, "ended_at": ended_at}
+            )
+            if await self._write(execution):
+                run._finish(ExecutionStatus.INTERRUPTED, ended_at)
             return
         ended_at = utc_now()
+        exception: ExceptionEvent | None = None
         if error is None and not cancelled:
-            run._update(status=ExecutionStatus.COMPLETED, ended_at=ended_at)
+            status = ExecutionStatus.COMPLETED
             event: CanonicalEvent = ExecutionCompletedEvent(
                 context=run._execution.context, sequence=run._next_sequence()
             )
@@ -766,18 +796,20 @@ class XAIRuntime:
                 exception_type=type(error).__name__ if error else "CancelledError",
                 message=message or ("execution cancelled" if cancelled else "execution failed"),
             )
-            run._append("exceptions", exception)
-            run._update(
-                status=ExecutionStatus.CANCELLED if cancelled else ExecutionStatus.FAILED,
-                ended_at=ended_at,
-            )
+            status = ExecutionStatus.CANCELLED if cancelled else ExecutionStatus.FAILED
             event = ExecutionFailedEvent(
                 context=run._execution.context,
                 sequence=run._next_sequence(),
                 error=exception,
             )
-        await self._event(event)
-        await self._write(run.execution)
+        current = run.execution
+        changes: dict[str, object] = {"status": status, "ended_at": ended_at}
+        if exception is not None:
+            changes["exceptions"] = (*current.exceptions, exception)
+        execution = _unvalidated_copy(current, changes)
+        if await self._write(execution):
+            run._finish(status, ended_at, exception)
+            await self._event(event)
 
     async def record_human_interaction(
         self, interaction: HumanInteractionInput, *, run: Run | None = None
@@ -1411,11 +1443,16 @@ class XAIRuntime:
         if observer is not None and type(observer) is not NoOpObservability:
             await self._run_operation(lambda: observer.emit(event))
 
-    async def _write(self, item: Execution | ProvenanceLink | CanonicalEvent) -> None:
+    async def _write(self, item: Execution | ProvenanceLink | CanonicalEvent) -> bool:
         item = self._sanitize_model(item)
         store = self.registry.get(ProvenanceStore)
         if store is not None:
-            await self._run_operation(lambda: store.write(item))
+
+            async def write() -> bool:
+                await store.write(item)
+                return True
+
+            return await self._run_operation(write) is True
         elif self.config.failure_mode is FailureMode.STRICT:
             observer = self.registry.get(ObservabilityProvider)
             if (
@@ -1424,6 +1461,7 @@ class XAIRuntime:
                 or isinstance(observer, NoOpObservability)
             ):
                 raise XAIInstrumentationError("strict mode requires a provenance store")
+        return False
 
     async def _semantic(self, run: Run, artifact: ArtifactT) -> ArtifactT:
         self._require_run(run)

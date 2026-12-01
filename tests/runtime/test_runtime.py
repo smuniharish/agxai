@@ -46,6 +46,7 @@ from agxai.core import (
     AttributionContribution,
     ExecutionContext,
     ExecutionFailedEvent,
+    ExecutionStartedEvent,
     InterruptEvent,
     NodeExecutionEvent,
     StateTransitionEvent,
@@ -152,6 +153,87 @@ async def test_run_lifecycle_records_ordered_events_and_final_status() -> None:
         "execution.completed",
     ]
     assert [item.sequence for item in records[1:]] == [0, 1, 2]
+
+
+async def test_failed_start_is_not_collected_and_persisted_run_is_terminalized() -> None:
+    class FailStartedEventStore(InMemoryProvenanceStore):
+        async def write(self, item: Any) -> None:
+            if isinstance(item, ExecutionStartedEvent):
+                raise OSError("start event unavailable")
+            await super().write(item)
+
+    store = FailStartedEventStore()
+    runtime = make_runtime(failure_mode=FailureMode.STRICT)
+    runtime.register(ProvenanceStore, store)
+
+    with runtime.collect_runs() as runs, pytest.raises(XAIInstrumentationError):
+        await runtime.start_run()
+
+    records = await stored(runtime, item_type=Execution)
+    assert runs == []
+    assert len(records) == 1
+    assert records[0].status is ExecutionStatus.FAILED
+    await runtime.close()
+
+
+async def test_failed_start_cleanup_write_is_reported(caplog: pytest.LogCaptureFixture) -> None:
+    class FailStartupStore(InMemoryProvenanceStore):
+        async def write(self, item: Any) -> None:
+            if isinstance(item, ExecutionStartedEvent) or (
+                isinstance(item, Execution) and item.status is ExecutionStatus.FAILED
+            ):
+                raise OSError("startup write unavailable")
+            await super().write(item)
+
+    runtime = make_runtime(failure_mode=FailureMode.STRICT)
+    runtime.register(ProvenanceStore, FailStartupStore())
+
+    with (
+        caplog.at_level(logging.WARNING),
+        runtime.collect_runs() as runs,
+        pytest.raises(XAIInstrumentationError),
+    ):
+        await runtime.start_run()
+
+    assert runs == []
+    assert "could not persist failed startup state" in caplog.text
+    await runtime.close()
+
+
+@pytest.mark.parametrize("failure_mode", [FailureMode.STRICT, FailureMode.FAIL_OPEN])
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_failed_terminal_write_keeps_run_and_store_running(
+    failure_mode: FailureMode, interrupted: bool
+) -> None:
+    class FailTerminalExecutionStore(InMemoryProvenanceStore):
+        fail_terminal = False
+
+        async def write(self, item: Any) -> None:
+            if (
+                self.fail_terminal
+                and isinstance(item, Execution)
+                and item.status is not ExecutionStatus.RUNNING
+            ):
+                raise OSError("terminal write unavailable")
+            await super().write(item)
+
+    store = FailTerminalExecutionStore()
+    runtime = make_runtime(failure_mode=failure_mode)
+    runtime.register(ProvenanceStore, store)
+    run = await runtime.start_run()
+    store.fail_terminal = True
+
+    if failure_mode is FailureMode.STRICT:
+        with pytest.raises(XAIInstrumentationError):
+            await runtime.finish_run(run, pending_nodes=["node"] if interrupted else [])
+    else:
+        await runtime.finish_run(run, pending_nodes=["node"] if interrupted else [])
+
+    records = await stored(runtime, run_id=run.run_id, item_type=Execution)
+    assert run.execution.status is ExecutionStatus.RUNNING
+    assert len(records) == 1
+    assert records[0].status is ExecutionStatus.RUNNING
+    await runtime.close()
 
 
 @pytest.mark.parametrize(
@@ -815,11 +897,11 @@ async def test_fail_open_records_errors_without_interrupting(
         run = await runtime.start_run()
         await runtime.finish_run(run)
 
-    assert run.execution.status is ExecutionStatus.COMPLETED
-    assert len(runtime.errors) == 4
+    assert run.execution.status is ExecutionStatus.RUNNING
+    assert len(runtime.errors) == 3
     assert all(isinstance(error, OSError) for error in runtime.errors)
     failures = [record for record in caplog.records if record.name == "agxai.runtime.runtime"]
-    assert len(failures) == 4
+    assert len(failures) == 3
     assert all(record.levelno == logging.WARNING for record in failures)
     assert all(record.exc_info is None for record in failures)
     assert "fail-open" in failures[0].getMessage()
