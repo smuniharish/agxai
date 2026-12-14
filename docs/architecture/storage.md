@@ -98,15 +98,46 @@ Retry the same request until it completes; each place deletes only that run.
 
 | Place | Deletes? |
 | --- | --- |
-| Runtime (`Run` handles) | Always. Finished handles of the run lose their recorded records and stop accepting new ones. |
+| Runtime (`Run` handles) | Always. Every handle of the run keeps only a tombstone: its `Execution` with the application, tenant, graph, and run IDs, status, and start and end times. Records, context metadata, thread and trace IDs, exceptions, interrupt payloads, and cached explanations are dropped, and the handle accepts no new records. |
 | Provenance store | Always; `delete_run` is part of the store contract. |
 | Plugin | Only when the plugin sets `supports_run_deletion = True` and implements `delete_run(context)`. Otherwise `UNSUPPORTED`. |
 | Observability provider | Only when the provider sets `supports_run_deletion = True` and implements `delete_run(context)`. The bundled OpenTelemetry and Langfuse adapters report `UNSUPPORTED`: exported spans and traces live in the backend and must be erased there. `NoOpObservability` keeps nothing and reports `0`. |
 
+#### Operations in flight
+
+Deletion is coordinated with the run's own recording. When `delete_run` begins,
+the run stops admitting new operations: a later `record_*`, `finish_run`, or
+explanation call for it raises `ValueError`. Operations that had already begun,
+including their store writes, plugin deliveries, and observability events, are
+allowed to finish, and the deletion waits for them before it erases the
+runtime's copy and asks the places to delete. A record written by such an
+operation is therefore deleted with the rest, and once a `complete` report is
+returned, nothing this runtime does writes a record of the run again. Other
+runs are not waited for.
+
+Two `delete_run` calls for the same run run one after the other; the second
+finds the runtime's copy already erased and reports `0` for the runtime. A
+plugin or provider that calls `delete_run` for the run it is delivering raises
+`RuntimeError`, because the deletion would wait for its own delivery.
+
+If the caller is cancelled while the deletion waits for operations in flight,
+nothing has been erased and the run accepts records again; call `delete_run`
+again. Once the runtime's copy is erased, it stays erased whatever the places
+report, and the run ID cannot be started again by this runtime.
+
+#### Partial deletion
+
+| After | Runtime's copy | Places |
+| --- | --- | --- |
+| A `complete` report | Erased | Every place deleted |
+| A report with `FAILED` or `UNSUPPORTED` places | Erased | Places that failed or cannot delete still hold their records; retry for `FAILED` ones |
+| A cancelled or raising call before erasure | Unchanged | Unchanged |
+
 Some limits always apply:
 
-- **Finish the run first.** Deleting a run that has not finished raises
-  `ValueError`, so that finishing cannot write its records again.
+- **Finish the run first.** Deleting a run that has not finished, or whose
+  final `Execution` could not be stored, raises `ValueError`, so that finishing
+  cannot write its records again. Retry `finish_run`, then delete.
 - **Copies you already hold are yours.** Records the application read from a
   `Run`, a query, or an explanation are ordinary Python objects; `agxai`
   cannot invalidate them.

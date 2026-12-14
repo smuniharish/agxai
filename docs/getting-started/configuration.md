@@ -54,7 +54,7 @@ await graph.ainvoke(
 | Source | Becomes |
 | --- | --- |
 | `metadata["xai_application_id"]`, `["xai_tenant_id"]`, `["xai_graph_id"]` | The run's application, tenant, and graph IDs |
-| `metadata["xai_run_id"]` (a UUID) | The run ID, to reuse an ID from your own system. Otherwise a random UUID. |
+| `metadata["xai_run_id"]` (a UUID) | The run ID, to reuse an ID from your own system. Otherwise a random UUID. It must name a new run; see [Run IDs are unique](#run-ids-are-unique). |
 | `metadata["trace_id"]` | `trace_id`, for correlation with tracing tools |
 | `configurable["thread_id"]`, `["checkpoint_id"]` | `thread_id` and `checkpoint_id` |
 | Other metadata keys | `ExecutionContext.metadata`, after [redaction](../guide/concepts/policies.md#redaction) |
@@ -63,6 +63,30 @@ Instrumented calls add the run ID to the metadata the graph receives, under
 `RUN_ID_METADATA_KEY` (`"agxai_run_id"`), so nodes can read it and
 LangGraph stores it with each checkpoint. It is not copied into
 `ExecutionContext.metadata`.
+
+### Run IDs are unique
+
+A run ID names one run within its application and tenant. The graph ID does not
+make it distinct: records are stored, queried, and deleted by application,
+tenant, and run ID. `start_run` raises `ValueError` when the ID is already in
+use:
+
+- by a run this runtime started that your code or an instrumented graph still
+  references, finished or not;
+- by a run this runtime deleted; or
+- by records already in the registered store, when the store can be queried for
+  the run.
+
+Two concurrent starts with the same ID in one runtime are serialized: one
+succeeds and the other raises. A resumed, retried, or replayed graph call is a
+new run with its own ID that names the earlier one in `continuation_of`, so do
+not pass the earlier run's `xai_run_id` again.
+
+The store check is a query, not a reservation. Two runtimes, or two processes,
+that start the same ID at the same moment can both succeed, and a store that
+cannot be queried is not checked. Generate run IDs as random UUIDs, or make
+your own system's IDs unique per application and tenant, when several runtimes
+share a store.
 
 ## State capture
 
@@ -108,6 +132,17 @@ Credential-named keys such as `api_key`, `password`, `authorization`, or
 `session_token` never have their values recorded. `FULL` lists them as
 `[not captured]`, and the other modes leave them out. Values are converted to
 JSON-safe form before storage; see [Redaction](../guide/concepts/policies.md#redaction).
+
+Each change has a `kind`: `added`, `removed`, `updated`, or `unchanged`
+(`FULL` only). A key that is absent differs from a key whose value is `None`:
+`{}` to `{"approval": None}` is `added`, and `{"approval": None}` to `{}` is
+`removed`. The absent side of an added or removed key is shown as `None`, so
+read `kind` to tell the two apart.
+
+Captured keys are stored as they are, apart from credential redaction. An
+agent's `messages` key holds tool arguments and results, so `DELTA` and `FULL`
+record them. Use `SELECTIVE`, `CUSTOM`, or `NONE` to keep such keys out; see
+[What can enter the record](../security.md#what-can-enter-the-record).
 
 ## Providers
 

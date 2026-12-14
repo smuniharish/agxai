@@ -94,7 +94,7 @@ Providers and lifecycle:
 | `register(provider)` | Replace the provider of every capability the provider subclasses, for example `runtime.register(MyPolicy())`. |
 | `registry` | The `Registry`; `registry.require(ProvenanceStore)` returns the active store. |
 | `errors` | The last 100 instrumentation errors, newest last. |
-| `delete_run(DeleteRunRequest(context=...)) -> RunDeletionReport` | Delete one finished run from the runtime's handles, the store, and every plugin or observability provider that supports deletion. Reports each place as `COMPLETED`, `UNSUPPORTED`, or `FAILED`; never raises for a sink failure. `report.complete` is true only when every place deleted. Plugin entries carry their registration name in `registration`. Tracing backends, backups, and exports are not erased. It does not authenticate or authorize the caller: authorize them for the application, tenant, and run, and build the context from trusted values, before calling it. |
+| `delete_run(DeleteRunRequest(context=...)) -> RunDeletionReport` | Delete one finished run from the runtime's handles, the store, and every plugin or observability provider that supports deletion. Reports each place as `COMPLETED`, `UNSUPPORTED`, or `FAILED`; never raises for a sink failure. `report.complete` is true only when every place deleted. Plugin entries carry their registration name in `registration`. New records for the run are refused once deletion begins, and operations already in flight finish and are deleted with it; a plugin calling it for the run it is delivering raises `RuntimeError`. Handles keep only a tombstone `Execution` (IDs, status, times). Tracing backends, backups, and exports are not erased. It does not authenticate or authorize the caller: authorize them for the application, tenant, and run, and build the context from trusted values, before calling it. |
 | `flush()` | Flush the observability provider and plugins. |
 | `close()` | Flush, then close the store, the observability provider, and plugins. Call it at shutdown. |
 
@@ -117,7 +117,7 @@ Per-call identity comes from the LangChain config:
 | Config entry | Becomes |
 | --- | --- |
 | `metadata["xai_application_id"]`, `["xai_tenant_id"]`, `["xai_graph_id"]` | The run's application, tenant, and graph IDs |
-| `metadata["xai_run_id"]` | The run ID (a UUID string) |
+| `metadata["xai_run_id"]` | The run ID (a UUID string). It must name a new run within the application and tenant: `start_run` raises `ValueError` for an ID in use in this runtime, deleted by it, or found in the store. Never share one between processes. |
 | `metadata["trace_id"]` | `ExecutionContext.trace_id` |
 | `configurable["thread_id"]`, `["checkpoint_id"]` | `thread_id`, `checkpoint_id` |
 | Other metadata | `ExecutionContext.metadata`, redacted |

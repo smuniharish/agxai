@@ -72,14 +72,67 @@ Each call records the MCP tool name, the outcome, the latency, and the model's
 it. A server error records the call as `failed`, and a timeout records it as
 `timed_out`.
 
+## Where tool payloads can still appear
+
+The `ToolExecution` record keeps no arguments or results, because they often
+contain page content or personal data. That is a property of the tool record
+only. An agent built with `create_agent` keeps each tool call's arguments (in
+the assistant message) and its result (in the tool message) in its `messages`
+state, and the default `CaptureMode.DELTA` records every changed state key. With
+the default settings, the page text a tool returned is therefore stored in the
+run's `StateTransition` records.
+
+Payloads can enter the record in three ways:
+
+| Path | Holds tool arguments or results? |
+| --- | --- |
+| `ToolExecution` | No: name, `tool_call_id`, status, and latency only |
+| `StateTransition` (state capture) | Yes, when a captured state key holds them, as `messages` does by default |
+| Evidence, metadata, and other values you record | Whatever your code passes in |
+
+Choose a capture mode that leaves `messages` out:
+
+```python
+def tool_calls(before, after):
+    # Keep the names of the tools the agent called, not their arguments or results.
+    return {
+        "tool_calls": [
+            call["name"]
+            for message in after.get("messages", ())
+            for call in message.get("tool_calls", ())
+        ]
+    }
+
+
+runtime = XAIRuntime(
+    XAIConfig(
+        graph_id="mcp-browser-agent",
+        capture_state=CaptureMode.CUSTOM,
+        custom_state_capture=tool_calls,
+    )
+)
+```
+
+The selector receives the state as sanitized JSON mappings, so each message is a
+mapping and arrays are tuples. For a navigation, the recorded change is
+`("tool_calls", None, ["browser_navigate"])`: the URL in the arguments and the
+page content in the result are not stored.
+
+| Mode | Keeps | Loses |
+| --- | --- | --- |
+| `CUSTOM` | What your selector derives, such as tool names or message counts | Everything else in the state |
+| `SELECTIVE` with `capture_fields` that omit `messages` | The changed keys you list | The conversation, including the model's answers |
+| `NONE` | Nothing from state | All state history; nodes, tools, and decisions are still recorded |
+
+Excluding `messages` removes only that copy. The same content can still reach
+the record through another state key your graph writes it to, through evidence
+summaries or metadata your code records, or through your tracing backend and
+model provider, which AGXAI does not control. Credential-named keys are always
+redacted, but page text and personal data have no reliable key name to match.
+See [State capture](../../getting-started/configuration.md#state-capture).
+
 ## Tool results as evidence
 
-The tool record itself keeps no arguments or results, because they often
-contain page content or personal data. The agent's `messages` state does
-contain them, and the default `CaptureMode.DELTA` records each state change.
-To keep page content out of the record entirely, set `capture_state` to
-`CaptureMode.SELECTIVE` with keys that exclude `messages`, or to
-`CaptureMode.NONE`; see [State capture](../../getting-started/configuration.md#state-capture).
 When a result supports a decision, record what it showed as
 [evidence](../concepts/evidence.md), and point back to the call:
 

@@ -25,7 +25,10 @@ as `parent_node_id`. See
 output.
 
 To join runs with your own request IDs, pass a UUID as
-`metadata["xai_run_id"]`. The run then uses it instead of a random ID.
+`metadata["xai_run_id"]`. The run then uses it instead of a random ID. Each ID
+must name one new run within the application and tenant: a second run with the
+same ID is rejected, even with a different graph ID. See
+[Run IDs are unique](../../getting-started/configuration.md#run-ids-are-unique).
 
 ## Retries stay visible
 
@@ -80,8 +83,15 @@ use `limit`/`offset` to page through long runs.
 
 ## Across services
 
-When agents run in different processes, give them the same `trace_id` (and,
-if they share an identity, the same `xai_run_id`). Each process records its own
-runs, and the observability adapters export the identifiers as `xai.run_id`,
+When agents run in different processes, give them the same `trace_id`, and a
+run ID of their own each. Each process records its own runs, and the
+observability adapters export the identifiers as `xai.run_id`,
 `xai.trace_id`, `xai.thread_id`, and `xai.tenant_id` attributes. Your tracing
-backend can then join them; see [Observability](../../architecture/observability.md).
+backend, or a store query per run, can then join them; see
+[Observability](../../architecture/observability.md).
+
+Do not give two processes the same `xai_run_id`. Records are stored and
+deleted by application, tenant, and run ID, so their records would merge into
+one run, and deleting it would delete both. A runtime rejects an ID it can see
+in use, but two processes that start the same ID at once against a shared store
+are not detected.

@@ -12,6 +12,7 @@ from _thread import LockType  # noqa: TC003 - pydantic resolves `Run` annotation
 from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from uuid import UUID, uuid4
 
@@ -84,6 +85,7 @@ from agxai.core.models import (
     RetrievalExecution,
     RetrievalExecutionEvent,
     StateChange,
+    StateChangeKind,
     StateTransition,
     StateTransitionEvent,
     ToolExecution,
@@ -106,7 +108,7 @@ from agxai.policy import (
     is_sensitive_key,
     sanitize_value,
 )
-from agxai.storage import InMemoryProvenanceStore
+from agxai.storage import InMemoryProvenanceStore, StoreFilter
 
 from .registry import Registry
 
@@ -142,6 +144,14 @@ class XAIInstrumentationError(RuntimeError):
     """
 
 
+class _RunState(Enum):
+    """Where a run is in its deletion lifecycle; finishing is tracked by `_Finalization`."""
+
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
 @dataclass(slots=True, weakref_slot=True, eq=False)
 class Run:
     """Handle on one execution, whose records only the runtime can change.
@@ -167,6 +177,10 @@ class Run:
     _lock: LockType = field(default_factory=threading.Lock, init=False, repr=False)
     # Created once by the first `finish_run` call; retries resume it.
     _finalization: _Finalization | None = field(default=None, init=False, repr=False)
+    # Deletion admits no new operation and waits for the admitted ones to end.
+    _state: _RunState = field(default=_RunState.ACTIVE, init=False, repr=False)
+    _operations: int = field(default=0, init=False, repr=False)
+    _drained: Future[None] | None = field(default=None, init=False, repr=False)
 
     @property
     def run_id(self) -> UUID:
@@ -202,8 +216,11 @@ class Run:
                 view = self._views[name] = tuple(getattr(self, name))
             return view
 
-    def _add_artifact(self, artifact: SemanticArtifact) -> None:
+    def _add_artifact(self, artifact: SemanticArtifact, collection: str | None = None) -> None:
+        # One lock scope, so the artifact and its Execution reference never disagree.
         with self._lock:
+            if collection is not None:
+                self._added.setdefault(collection, []).append(artifact)
             self._artifacts.append(artifact)
             self._views.pop("_artifacts", None)
             if isinstance(artifact, Evidence):
@@ -245,21 +262,81 @@ class Run:
             self._sequence += 1
             return value
 
+    @contextlib.contextmanager
+    def _admitted(self) -> Generator[None, None, None]:
+        """Count one operation that may record or deliver the run's records.
+
+        Raises:
+            ValueError: If deletion of the run has begun.
+        """
+        with self._lock:
+            # An operation started inside an admitted one (e.g. by a plugin
+            # callback) is part of it, and deletion is already waiting for it.
+            nested = self._state is _RunState.DELETING and operation_is_active(self)
+            if self._state is not _RunState.ACTIVE and not nested:
+                raise ValueError(f"run is {self._state.value}; nothing more can be recorded")
+            self._operations += 1
+        try:
+            with operation_scope(self):
+                yield
+        finally:
+            with self._lock:
+                self._operations -= 1
+                if self._operations == 0 and self._drained is not None:
+                    self._drained.set_result(None)
+                    self._drained = None
+
+    def _begin_deletion(self) -> Future[None]:
+        """Admit no new operation; the result resolves when the admitted ones have ended.
+
+        Raises:
+            ValueError: If the run has not begun finishing.
+        """
+        with self._lock:
+            if self._finalization is None:
+                raise ValueError("finish the run before deleting it")
+            self._state = _RunState.DELETING
+            drained: Future[None] = Future()
+            if self._operations == 0:
+                drained.set_result(None)
+            else:
+                self._drained = drained
+            return drained
+
+    def _abort_deletion(self) -> None:
+        with self._lock:
+            self._state = _RunState.ACTIVE
+            self._drained = None
+
     def _erase(self) -> None:
-        """Drop the run's records, keeping only its identity, status, and timing."""
+        """Drop everything the run holds except a tombstone of its scope, status, and timing.
+
+        The tombstone keeps only the application, tenant, graph, and run IDs:
+        context metadata, thread, trace, and checkpoint IDs, the continued run,
+        and the finalization records (exceptions, interrupt payloads, events)
+        are released with the run's other records.
+        """
         with self._lock:
             execution = self._current()
+            context = execution.context
             self._execution = Execution(
-                context=execution.context,
+                id=execution.id,
+                context=ExecutionContext(
+                    application_id=context.application_id,
+                    tenant_id=context.tenant_id,
+                    graph_id=context.graph_id,
+                    run_id=context.run_id,
+                ),
                 status=execution.status,
                 started_at=execution.started_at,
                 ended_at=execution.ended_at,
-                continuation_of=execution.continuation_of,
             )
             for records in (self._artifacts, self._evidence, self._decisions):
                 records.clear()
             self._views.clear()
             self._added.clear()
+            self._finalization = None
+            self._state = _RunState.DELETED
 
 
 @dataclass(slots=True, eq=False)
@@ -528,17 +605,40 @@ def _scope(context: ExecutionContext) -> tuple[str, str, str, UUID]:
     return (context.application_id, context.tenant_id, context.graph_id, context.run_id)
 
 
+type _RunKey = tuple[str, str, UUID]
+
+
+def _run_key(context: ExecutionContext) -> _RunKey:
+    """The scope a run ID is unique in, and that stores and deletion select by."""
+    return (context.application_id, context.tenant_id, context.run_id)
+
+
+_MISSING: Any = object()
+"""Stands for a state key that is absent, as opposed to present with ``None``."""
+
+
 def _state_change(
     key: Any, before: Mapping[Any, Any], after: Mapping[Any, Any], *, full: bool
 ) -> StateChange | None:
     path = str(key)
+    old_raw, new_raw = before.get(key, _MISSING), after.get(key, _MISSING)
+    if old_raw is _MISSING:
+        kind: StateChangeKind | None = StateChangeKind.ADDED
+    elif new_raw is _MISSING:
+        kind = StateChangeKind.REMOVED
+    else:
+        kind = None
     if is_sensitive_key(path):
-        return StateChange(path=path, before=REDACTED, after=REDACTED) if full else None
+        # Comparing the hidden values would disclose whether a credential changed.
+        return StateChange(path=path, before=REDACTED, after=REDACTED, kind=kind) if full else None
     # A custom selection may return any values, so both sides are compared as JSON.
-    old_value, new_value = sanitize_value(before.get(key)), sanitize_value(after.get(key))
-    if not full and old_value == new_value:
+    old_value = None if old_raw is _MISSING else sanitize_value(old_raw)
+    new_value = None if new_raw is _MISSING else sanitize_value(new_raw)
+    if kind is None:
+        kind = StateChangeKind.UNCHANGED if old_value == new_value else StateChangeKind.UPDATED
+    if not full and kind is StateChangeKind.UNCHANGED:
         return None
-    return StateChange(path=path, before=old_value, after=new_value)
+    return StateChange(path=path, before=old_value, after=new_value, kind=kind)
 
 
 class XAIRuntime:
@@ -591,6 +691,12 @@ class XAIRuntime:
         self._run_scopes: weakref.WeakKeyDictionary[Run, tuple[str, str, str, UUID]] = (
             weakref.WeakKeyDictionary()
         )
+        # A run ID identifies one run within its application and tenant.
+        self._runs: weakref.WeakValueDictionary[_RunKey, Run] = weakref.WeakValueDictionary()
+        self._starting: set[_RunKey] = set()
+        self._deleting: dict[_RunKey, Future[None]] = {}
+        # Deleted run IDs are never started again here, so no record of them can reappear.
+        self._deleted: set[_RunKey] = set()
         self._decision_runs: weakref.WeakValueDictionary[UUID, Run] = weakref.WeakValueDictionary()
 
     @property
@@ -759,9 +865,22 @@ class XAIRuntime:
             request: The run's context (a new run with the configured
                 identifiers when omitted) and the run it continues.
 
+        A run ID identifies one run within its application and tenant,
+        whatever its graph: stores and `delete_run` select records by
+        application, tenant, and run ID. Starting a run ID this runtime holds,
+        is starting, or is deleting is rejected, and so is one whose records
+        the registered store already holds (when its query accepts a
+        `StoreFilter`). The store is queried, not reserved, so two runtimes or
+        processes starting the same ID at once are not detected; generate a
+        new run ID per run, and link a resumed run to the earlier one with
+        ``continuation_of`` rather than reusing its ID. A run ID deleted with
+        `delete_run` is not started again by this runtime, so none of its
+        operations can recreate the deleted records.
+
         Raises:
             RuntimeError: If the runtime is closed.
-            ValueError: If redaction would change an identifier of the context.
+            ValueError: If redaction would change an identifier of the context,
+                or the run ID is already in use for its application and tenant.
         """
         self._ensure_open()
         requested = request.context
@@ -771,7 +890,22 @@ class XAIRuntime:
             context = self._redactor.model(requested)
             if _scope(context) != _scope(requested):
                 raise ValueError("run context contains an unsafe identifier")
-        continuation_of = request.continuation_of
+        key = _run_key(context)
+        with self._run_lock:
+            if key in self._deleted:
+                raise ValueError("run ID was deleted; start the run with a new run ID")
+            if key in self._starting or key in self._deleting or key in self._runs:
+                raise ValueError("run ID is already in use for this application and tenant")
+            self._starting.add(key)
+        try:
+            return await self._start(context, request.continuation_of)
+        finally:
+            with self._run_lock:
+                self._starting.discard(key)
+
+    async def _start(self, context: ExecutionContext, continuation_of: UUID | None) -> Run:
+        if await self._stored_run_exists(context):
+            raise ValueError("run ID is already in use for this application and tenant")
         execution = Execution(
             context=context,
             status=ExecutionStatus.RUNNING,
@@ -799,10 +933,44 @@ class XAIRuntime:
             raise
         with self._run_lock:
             self._run_scopes[run] = _scope(context)
+            self._runs[_run_key(context)] = run
         collector = _run_collector.get()
         if collector is not None and collector[0] is self:
             collector[1].append(run)
         return run
+
+    async def _stored_run_exists(self, context: ExecutionContext) -> bool:
+        """Whether the registered store already holds records of the run's ID.
+
+        A query, not a reservation: two runtimes that start the same run ID at
+        the same moment are not detected, which the caller's unique IDs prevent.
+        """
+        store = self.registry.get(ProvenanceStore)
+        if store is None:
+            return False
+        query = StoreFilter(
+            application_id=context.application_id,
+            tenant_id=context.tenant_id,
+            run_id=context.run_id,
+            limit=1,
+        )
+
+        async def exists() -> bool:
+            items: Any = None
+            try:
+                items = store.query(query)
+                async for _ in items:
+                    return True
+            except TypeError:
+                # The store's query type is not `StoreFilter`, so it cannot be asked.
+                return False
+            finally:
+                close = getattr(items, "aclose", None)
+                if close is not None:
+                    await close()
+            return False
+
+        return await self._run_operation(exists) is True
 
     async def finish_run(self, request: FinishRunRequest) -> None:
         """Finish a run as completed, failed, cancelled, or interrupted, and persist it.
@@ -825,26 +993,29 @@ class XAIRuntime:
                 finishing with a different status.
         """
         run = self._require_run(request.run)
-        while True:
-            with self._finish_lock:
-                plan = run._finalization
-                if plan is None:
-                    plan = run._finalization = self._finalization_plan(run, request)
-                elif plan.status is not request.status:
-                    raise ValueError(f"run is already finishing as {plan.status.value}")
-                if plan.done:
-                    return
-                active = plan.active
-                if active is None:
-                    active = plan.active = Future()
-                    break
-            await wait_for_shared_future(active)
-        try:
-            await self._carry_out(run, plan)
-        finally:
-            with self._finish_lock:
-                plan.active = None
-            active.set_result(None)
+        # Callers waiting for the finisher stay admitted too, so deletion waits
+        # for the final Execution and terminal event however they are carried out.
+        with run._admitted():
+            while True:
+                with self._finish_lock:
+                    plan = run._finalization
+                    if plan is None:
+                        plan = run._finalization = self._finalization_plan(run, request)
+                    elif plan.status is not request.status:
+                        raise ValueError(f"run is already finishing as {plan.status.value}")
+                    if plan.done:
+                        return
+                    active = plan.active
+                    if active is None:
+                        active = plan.active = Future()
+                        break
+                await wait_for_shared_future(active)
+            try:
+                await self._carry_out(run, plan)
+            finally:
+                with self._finish_lock:
+                    plan.active = None
+                active.set_result(None)
 
     def _finalization_plan(self, run: Run, request: FinishRunRequest) -> _Finalization:
         status = request.status
@@ -1167,6 +1338,11 @@ class XAIRuntime:
     async def record_memory(self, memory: MemoryInput) -> MemoryReference:
         """Record a read from or write to long-term memory, by reference.
 
+        The reference is kept on the run, in `Run.artifacts` and the run's
+        `Execution.memory` together, then delivered to the plugins. When
+        delivery fails and the failure mode raises, the reference stays kept in
+        both, so the two never disagree.
+
         Args:
             memory: The memory item, the operation, and where it lives.
         """
@@ -1180,10 +1356,7 @@ class XAIRuntime:
             private=memory.private,
             metadata=memory.model_dump()["metadata"],
         )
-        artifact = await self._semantic(target, artifact)
-        target._append("memory", artifact)
-        await self._persist_if_finished(target)
-        return artifact
+        return await self._semantic(target, artifact, "memory")
 
     async def record_provenance(self, provenance: ProvenanceInput) -> ProvenanceLink:
         """Record a provenance edge from an upstream ``source`` to a downstream ``target``.
@@ -1206,7 +1379,8 @@ class XAIRuntime:
             metadata=provenance.model_dump()["metadata"],
         )
         link = self._redactor.model(link)
-        await self._write(link)
+        with target._admitted():
+            await self._write(link)
         return link
 
     async def record_artifact[DerivedT: AttributionResult | Explanation | PolicyDecision](
@@ -1368,19 +1542,27 @@ class XAIRuntime:
         """Ask every sink that received the run's records to delete them, and report each outcome.
 
         The sinks are the registered `ProvenanceStore`, each plugin, the
-        registered `ObservabilityProvider`, and the `Run` handles this runtime
-        still holds. Only records of the context's application, tenant, and run
-        are deleted. A sink's failure does not stop the others: it is reported
-        as ``FAILED``, logged by exception type, and added to `errors`, in every
+        registered `ObservabilityProvider`, and the run as this runtime holds
+        it. Only records of the context's application, tenant, and run are
+        deleted. A sink's failure does not stop the others: it is reported as
+        ``FAILED``, logged by exception type, and added to `errors`, in every
         failure mode. Plugins and providers that cannot delete are reported as
-        ``UNSUPPORTED``, and their copies remain. Repeating the request is safe,
-        and retries the sinks that failed.
+        ``UNSUPPORTED``, and their copies remain. Repeating the request is
+        safe, and retries the sinks that failed; concurrent requests for one
+        run are carried out one after the other.
 
-        `Run` handles of the run lose their records and stop being owned by
-        this runtime, so nothing more can be recorded into the run and its
-        decisions can no longer be explained. Records the application already
-        read from a handle are its own and are not affected. Backups, exports,
-        and copies made by a backend are outside the report.
+        Deletion first stops the run from admitting new operations, then waits
+        for the ones already admitted, such as a record being delivered or the
+        run finishing, so none of them can write the run's records again after
+        the sinks deleted them. Operations of other runs are not waited for.
+        Then the run's `Run` handles are erased: they keep only a tombstone
+        `Execution` with the run's application, tenant, graph, and run IDs, its
+        status, and its timing, and stop being owned by this runtime, so
+        nothing more can be recorded into the run and its decisions can no
+        longer be explained. This runtime does not start a run with the deleted
+        run ID again. Records the application already read from a
+        handle are its own and are not affected. Backups, exports, and copies
+        made by a backend or a third party are outside the report.
 
         The runtime does not authenticate or authorize the caller: the context's
         scope selects records, and is not an access check. Authorize the caller
@@ -1388,34 +1570,65 @@ class XAIRuntime:
         trusted values, before calling it.
 
         Raises:
-            RuntimeError: If the runtime is closed.
-            ValueError: If a run being deleted has not finished; finish it first,
-                so that finishing cannot write its records again.
+            RuntimeError: If the runtime is closed, or the request is made from
+                inside one of the run's own operations, such as a plugin
+                callback, which deletion would wait for.
+            ValueError: If the run is starting or has not finished; finish it
+                first, so that finishing cannot write its records again.
         """
         self._ensure_open()
         context = request.context
-        key = (context.application_id, context.tenant_id, context.run_id)
-        with self._run_lock:
-            handles = [
-                run
-                for run, scope in self._run_scopes.items()
-                if (scope[0], scope[1], scope[3]) == key
-            ]
-            if any(run.execution.ended_at is None for run in handles):
+        key = _run_key(context)
+        while True:
+            with self._run_lock:
+                if key in self._starting:
+                    raise ValueError("finish the run before deleting it")
+                pending = self._deleting.get(key)
+                if pending is None:
+                    done: Future[None] = Future()
+                    self._deleting[key] = done
+                    run = self._runs.get(key)
+                    break
+            await wait_for_shared_future(pending)
+        try:
+            return await self._delete(context, run)
+        finally:
+            with self._run_lock:
+                del self._deleting[key]
+            done.set_result(None)
+
+    async def _erase_run(self, run: Run) -> None:
+        """Wait for the run's admitted operations, then erase what the runtime holds of it."""
+        if operation_is_active(run):
+            raise RuntimeError("a run cannot be deleted from inside one of its own operations")
+        drained = run._begin_deletion()
+        try:
+            await wait_for_shared_future(drained)
+            if run.execution.ended_at is None:
+                # Finishing failed before the final Execution was stored.
                 raise ValueError("finish the run before deleting it")
-            for run in handles:
-                del self._run_scopes[run]
-            for decision_id, run in list(self._decision_runs.items()):
-                if run in handles:
+        except BaseException:
+            run._abort_deletion()
+            raise
+        with self._run_lock:
+            self._runs.pop(_run_key(run._execution.context), None)
+            self._run_scopes.pop(run, None)
+            for decision_id, owner in list(self._decision_runs.items()):
+                if owner is run:
                     del self._decision_runs[decision_id]
-        for run in handles:
-            run._erase()
+        run._erase()
+
+    async def _delete(self, context: ExecutionContext, run: Run | None) -> RunDeletionReport:
+        if run is not None:
+            await self._erase_run(run)
+        with self._run_lock:
+            self._deleted.add(_run_key(context))
         results = [
             SinkDeletion(
                 sink="runtime",
                 name=type(self).__name__,
                 status=DeletionStatus.COMPLETED,
-                deleted=len(handles),
+                deleted=0 if run is None else 1,
             )
         ]
         store = self.registry.get(ProvenanceStore)
@@ -1650,16 +1863,17 @@ class XAIRuntime:
     async def _record[RecordT: BaseModel](
         self, run: Run, collection: str, item: RecordT, event: CanonicalEvent
     ) -> RecordT:
-        item = self._redactor.model(item)
-        event = self._redactor.model(event)
-        # A record the capture policy drops is kept nowhere, not even in the
-        # Execution, so it cannot reach the store through the final snapshot.
-        if not await self._captured(event):
+        with run._admitted():
+            item = self._redactor.model(item)
+            event = self._redactor.model(event)
+            # A record the capture policy drops is kept nowhere, not even in the
+            # Execution, so it cannot reach the store through the final snapshot.
+            if not await self._captured(event):
+                return item
+            run._append(collection, item)
+            await self._deliver(_Delivery(event, captured=True))
+            await self._persist_if_finished(run)
             return item
-        run._append(collection, item)
-        await self._deliver(_Delivery(event, captured=True))
-        await self._persist_if_finished(run)
-        return item
 
     async def _captured(self, event: CanonicalEvent) -> bool:
         capture = self.registry.get(CapturePolicy)
@@ -1717,20 +1931,32 @@ class XAIRuntime:
                 raise XAIInstrumentationError("strict mode requires a provenance store")
         return True
 
-    async def _semantic(self, run: Run, artifact: ArtifactT) -> ArtifactT:
+    async def _semantic(
+        self, run: Run, artifact: ArtifactT, collection: str | None = None
+    ) -> ArtifactT:
+        """Keep ``artifact`` on the run, then deliver it to the plugins.
+
+        With ``collection``, the artifact is also an `Execution` record of that
+        field, added together with the artifact so the two never disagree.
+        """
         self._require_run(run)
-        artifact = self._redactor.model(artifact)
-        if _scope(artifact.context) != _scope(run._execution.context):
-            raise ValueError("artifact context contains an unsafe identifier")
-        if not self.plugins.plugins and self.config.failure_mode is FailureMode.STRICT:
-            raise XAIInstrumentationError("strict mode requires a plugin for semantic artifacts")
-        run._add_artifact(artifact)
-        if isinstance(artifact, Decision):
-            with self._run_lock:
-                self._decision_runs[artifact.id] = run
-        if self.plugins.plugins:
-            await self._run_operation(lambda: self.plugins.record(artifact))
-        return artifact
+        with run._admitted():
+            artifact = self._redactor.model(artifact)
+            if _scope(artifact.context) != _scope(run._execution.context):
+                raise ValueError("artifact context contains an unsafe identifier")
+            if not self.plugins.plugins and self.config.failure_mode is FailureMode.STRICT:
+                raise XAIInstrumentationError(
+                    "strict mode requires a plugin for semantic artifacts"
+                )
+            run._add_artifact(artifact, collection)
+            if isinstance(artifact, Decision):
+                with self._run_lock:
+                    self._decision_runs[artifact.id] = run
+            if self.plugins.plugins:
+                await self._run_operation(lambda: self.plugins.record(artifact))
+            if collection is not None:
+                await self._persist_if_finished(run)
+            return artifact
 
     def _admit_plugin_operation(self) -> None:
         with self._lifecycle_lock:

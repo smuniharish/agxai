@@ -272,8 +272,8 @@ def test_the_extension_templates_pass_their_tests(tmp_path: Path) -> None:
     completed = pytest_run(EXTEND / "assets", tmp_path)
 
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    # 10 store-contract promises and 5 instrumentor checks.
-    assert "15 passed" in completed.stdout
+    # 10 store-contract promises and 8 instrumentor checks.
+    assert "18 passed" in completed.stdout
 
 
 def test_the_store_check_passes_a_conforming_store() -> None:

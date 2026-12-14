@@ -135,6 +135,19 @@ class PolicyAction(StrEnum):
     EXPOSE = "expose"
 
 
+class StateChangeKind(StrEnum):
+    """How a state key changed between the states before and after a node."""
+
+    ADDED = "added"
+    """The key was absent before the node and present after it."""
+    REMOVED = "removed"
+    """The key was present before the node and absent after it."""
+    UPDATED = "updated"
+    """The key was present on both sides with different values."""
+    UNCHANGED = "unchanged"
+    """The key was present on both sides with equal values; recorded only by ``FULL`` capture."""
+
+
 class CanonicalModel(BaseModel):
     """Base class for every versioned public contract."""
 
@@ -222,11 +235,18 @@ class Evidence(IdentifiedModel):
 
 
 class StateChange(CanonicalModel):
-    """One changed state key: its value before and after a node ran."""
+    """One changed state key: its value before and after a node ran.
+
+    ``kind`` tells a key that was added or removed apart from one whose value
+    is ``None``: the absent side of an added or removed key is ``None``. It is
+    ``None`` for a credential-named key present on both sides, whose hidden
+    values are not compared, and for records written before it was added.
+    """
 
     path: str
     before: FrozenValue = None
     after: FrozenValue = None
+    kind: StateChangeKind | None = None
 
 
 class StateTransition(IdentifiedModel):

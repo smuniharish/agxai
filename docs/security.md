@@ -10,8 +10,12 @@ protects by default and what a deployment must still decide.
   with `"[not captured]"` before any record is created, including in state,
   metadata, interrupt payloads, resume answers, factor values, and source and
   document metadata. See [Redaction](guide/concepts/policies.md#redaction).
-- **Minimal capture.** State capture records only changed keys by default, and
-  tool payloads, documents, and memory are referenced, never copied.
+- **Minimal capture.** State capture records only changed keys by default.
+  Tool records keep no arguments or results, and evidence, retrieved documents,
+  and memory are recorded by ID or URI rather than by content. Graph state is
+  different: whatever a captured state key holds is recorded, so an agent's
+  `messages`, which carry tool arguments and results, are stored under the
+  default `DELTA` mode. See [What can enter the record](#what-can-enter-the-record).
 - **No model reasoning requested.** Built-in explanations do not request or
   infer chain-of-thought. Applications must not put private reasoning into
   captured state or other supplied values; the redactor cannot reliably
@@ -25,6 +29,23 @@ protects by default and what a deployment must still decide.
 - **No ambient configuration.** The core reads no environment variables.
   Provider SDKs read their own credentials, and nothing is enabled by the mere
   presence of a key.
+
+## What can enter the record
+
+| Source | What is stored | How to limit it |
+| --- | --- | --- |
+| Tool calls (`ToolExecution`) | Tool name, `tool_call_id`, status, latency; never arguments or results | Nothing to do |
+| Graph state (`StateTransition`) | The values of captured keys, after redaction of credential-named keys | Choose a [capture mode](getting-started/configuration.md#state-capture): `SELECTIVE` or `CUSTOM` to leave keys such as `messages` out, `NONE` to record no state |
+| Evidence, decisions, metadata, human interactions | The values your code or the graph's interrupts supply | Pass summaries and references, not payloads |
+| Exceptions | The error type and message | Avoid putting sensitive values into error messages |
+
+Leaving a state key out removes only that copy: the same content can still
+arrive through another key, a value your code records, or a tracing backend.
+Redaction matches credential-named keys and optional patterns; it does not find
+page text, documents, or personal data in arbitrary strings. Recording less also
+leaves less to audit, so choose the narrowest capture that still answers the
+questions your reviewers ask. The [MCP guide](guide/how-to/mcp-tools.md#where-tool-payloads-can-still-appear)
+shows a selector that keeps tool names without their payloads.
 
 ## Your responsibilities
 

@@ -273,10 +273,11 @@ class StartRunRequest(BaseModel):
 
     ``context`` identifies the run; build it from a framework config with
     `XAIRuntime.context_from_config`, or leave it ``None`` for the runtime's
-    default application, tenant, and graph and a new run ID. Its metadata is
-    sanitized before it is recorded. ``continuation_of`` is the ``run_id`` of
-    the earlier run this one continues, stored as `Execution.continuation_of`;
-    it is ignored when it equals the new run's own ID.
+    default application, tenant, and graph and a new run ID. Its run ID must
+    name a new run within its application and tenant; see `XAIRuntime.start_run`.
+    Its metadata is sanitized before it is recorded. ``continuation_of`` is the
+    ``run_id`` of the earlier run this one continues, stored as
+    `Execution.continuation_of`; it is ignored when it equals the new run's own ID.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)

@@ -13,6 +13,8 @@ unchanged and re-raises its exceptions. ``test_instrumentor.py`` checks this.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from time import perf_counter
@@ -29,6 +31,12 @@ from agxai import (
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Mapping
+
+logger = logging.getLogger(__name__)
+
+# Exceptions that cancel a step rather than fail it; ``capture`` finishes the run
+# as cancelled for the same ones, so the node and run statuses agree.
+_CANCELLATIONS = (asyncio.CancelledError, GeneratorExit, KeyboardInterrupt)
 
 # (1) Replace with your framework's agent class, for example
 # ``from your_framework import Agent``.
@@ -67,12 +75,23 @@ class AgentInstrumentor(FrameworkInstrumentor[Agent, InstrumentedAgent]):
 
     @asynccontextmanager
     async def step(self, name: str, **metadata: Any) -> AsyncGenerator[None, None]:
-        """(3) Record one framework step as a node, with its timing and outcome."""
+        """(3) Record one framework step as a node, with its timing and outcome.
+
+        A cancelled or interrupted step is recorded as ``CANCELLED``, any other
+        error as ``FAILED``; either way the original exception is re-raised,
+        and a failure to record the node is logged rather than replacing it.
+        """
         started_at = datetime.now(UTC)
         try:
             yield
-        except BaseException:
-            await self._node(name, ExecutionStatus.FAILED, started_at, metadata)
+        except BaseException as error:
+            cancelled = isinstance(error, _CANCELLATIONS)
+            status = ExecutionStatus.CANCELLED if cancelled else ExecutionStatus.FAILED
+            try:
+                await self._node(name, status, started_at, metadata)
+            except Exception as failure:
+                # Exception text can carry credentials; log only the type.
+                logger.warning("could not record step %r: %s", name, type(failure).__name__)
             raise
         await self._node(name, ExecutionStatus.COMPLETED, started_at, metadata)
 

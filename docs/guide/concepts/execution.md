@@ -43,8 +43,11 @@ their framework's events into runtime `record_*` calls.
 | `memory` | Reads and writes of long-term memory, by reference | `record_memory` |
 | `checkpoints` | The checkpoint the run continued from (`restored`) and the last checkpoint it wrote | Automatically for a graph with a checkpointer; `record_checkpoint` otherwise |
 
-Payloads stay out of the record. Tool inputs and outputs, document text, and
-memory contents are referenced by ID or URI, never copied.
+The typed records keep payloads out: a `ToolExecution` holds no tool inputs or
+outputs, and retrieved documents and memory are referenced by ID or URI. State
+capture is the exception: it records the values of captured state keys, so tool
+inputs and outputs held in an agent's `messages` are recorded under the default
+`DELTA` mode. See [What can enter the record](../../security.md#what-can-enter-the-record).
 
 ## Example
 

@@ -106,6 +106,8 @@ also importable from `agxai`.
 
 ::: agxai.core.models.PolicyAction
 
+::: agxai.core.models.StateChangeKind
+
 ## Base classes
 
 ::: agxai.core.models.CanonicalModel

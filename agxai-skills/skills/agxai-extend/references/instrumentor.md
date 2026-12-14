@@ -54,6 +54,12 @@ Use only callbacks documented for the framework version you test against. If
 it has none, record at the boundary only, and let application code call
 `record_evidence` and `record_decision`.
 
+A step that ends with an exception is recorded the way `capture` records the
+run: `asyncio.CancelledError`, `KeyboardInterrupt`, and `GeneratorExit` as
+`CANCELLED`, any other exception as `FAILED`. Re-raise the original exception,
+and never let a failure to record the step replace it; the template's `step`
+logs such a failure by exception type only.
+
 Callbacks that run in another thread lose the active run. Activate the run from
 the `capture` block with `runtime.activate_run(run)`, or run them with `contextvars.copy_context().run(...)`.
 Synchronous callbacks call coroutines through `self.runtime.run_sync(...)`.

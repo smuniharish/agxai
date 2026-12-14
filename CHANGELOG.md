@@ -63,9 +63,46 @@ records are unaffected.
   deletion report distinguishes two instances of the same plugin class.
   Existing plugins need no change, and `plugins` still returns the plugin
   instances.
+- `StateChange.kind` (`StateChangeKind`: `added`, `removed`, `updated`,
+  `unchanged`) tells an absent key from a key whose value is `None`. The field
+  is additive; records stored without it still load, with `kind` `None`, and
+  the schema version is unchanged.
 
 ### Fixed
 
+- `delete_run` is coordinated with the run's own recording. Once it begins,
+  the run admits no new record, explanation, or `finish_run` call
+  (`ValueError`); operations already in progress, with their store writes,
+  plugin deliveries, and events, finish first and are deleted with the run, so
+  a deleted run's records can no longer reappear after a complete report.
+  Concurrent deletions of one run are serialized, other runs are never waited
+  for, a cancelled deletion leaves the run unchanged, and a plugin or provider
+  deleting the run it is delivering raises `RuntimeError`. A run whose final
+  `Execution` was not stored cannot be deleted until `finish_run` is retried.
+- Deletion erases everything the runtime holds for the run. Each handle keeps
+  only a tombstone `Execution` (application, tenant, graph, and run IDs,
+  status, and times); context metadata, thread and trace IDs, exceptions,
+  interrupt payloads, human interactions, events, and cached explanations are
+  released.
+- Run IDs are unique within their application and tenant. `start_run` raises
+  `ValueError` for an ID used by a run this runtime holds or deleted, or found
+  in the registered store; concurrent starts with one ID are serialized. A
+  different graph ID does not make a reused ID distinct. The store check is a
+  query, not a reservation, so runtimes sharing a store must still generate
+  unique IDs.
+- State changes record `{}` to `{"approval": None}` as an added key and the
+  reverse as a removed key, instead of treating an absent key as `None` and
+  recording nothing.
+- `record_memory` adds the memory reference to the run's artifacts and to
+  `Execution.memory` together, so the two can no longer disagree when plugin
+  delivery fails under `FAIL_CLOSED` or `STRICT`.
+- The live LLM evaluation's `policy-withholding` scenario now sets
+  `withhold_related=False`, matching its purpose of showing the action while
+  withholding reasons and factors; an offline test checks the scenario and its
+  rubric.
+- The custom instrumentor template in the `agxai-extend` skill records a
+  cancelled step as `cancelled` rather than `failed`, and a failure to record
+  a step never replaces the application's exception.
 - `finish_run` is idempotent and retry-safe. The first call fixes the outcome
   and the IDs of every record and event it produces. A retry after a failed
   store write or event delivery resumes the remaining steps, so interrupted
@@ -115,6 +152,12 @@ records are unaffected.
 - The security and storage pages state that `delete_run` does not
   authenticate or authorize the caller, and show the checks an application
   makes before calling it.
+- The security page no longer claims that tool payloads are never copied. It
+  lists what can enter the record, including tool arguments and results held
+  in captured state, and the MCP guide shows a `CUSTOM` selector that keeps
+  tool names without payloads. The configuration page documents run-ID
+  uniqueness and state change kinds; the multi-agent guide no longer suggests
+  sharing a run ID between processes.
 
 ### Dependencies
 

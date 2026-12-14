@@ -111,3 +111,78 @@ def test_a_nested_call_joins_the_outer_run() -> None:
 def test_other_attributes_pass_through_to_the_agent() -> None:
     _, agent = build()
     assert agent.name == "scripted"
+
+
+class WaitingAgent:
+    """An agent whose step waits, so a test can cancel the call while it runs."""
+
+    def __init__(self, instrumentor: AgentInstrumentor) -> None:
+        self.instrumentor = instrumentor
+        self.started = asyncio.Event()
+
+    async def arun(self, task: str) -> str:
+        async with self.instrumentor.step("wait", task=task):
+            self.started.set()
+            await asyncio.Event().wait()
+        return task
+
+
+def test_a_cancelled_step_is_recorded_as_cancelled_like_its_run() -> None:
+    async def scenario() -> None:
+        runtime = XAIRuntime(XAIConfig(application_id="extend-test"))
+        instrumentor = AgentInstrumentor(runtime)
+        waiting = WaitingAgent(instrumentor)
+        agent = instrumentor.instrument(waiting)
+        with runtime.collect_runs() as runs:
+            task = asyncio.create_task(agent.arun("refund"))
+            await waiting.started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        (run,) = runs
+        assert run.execution.status is ExecutionStatus.CANCELLED
+        assert [node.status for node in run.execution.nodes] == [ExecutionStatus.CANCELLED]
+        assert not runtime.errors
+        await runtime.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_failure_to_record_the_step_never_replaces_the_agent_error(caplog) -> None:
+    async def scenario() -> None:
+        runtime, agent = build(fail=True)
+
+        async def broken(*_: object) -> None:
+            raise ValueError("SECRET-recording-detail")
+
+        agent._instrumentor._node = broken  # pyrefly: ignore[bad-assignment]
+        with pytest.raises(RuntimeError, match="agent failed"):
+            await agent.arun("refund")
+        await runtime.close()
+
+    asyncio.run(scenario())
+    assert "ValueError" in caplog.text
+    assert "SECRET-recording-detail" not in caplog.text
+
+
+def test_cancellation_while_recording_a_failed_step_propagates() -> None:
+    async def scenario() -> None:
+        runtime, agent = build(fail=True)
+        recording = asyncio.Event()
+
+        async def slow(*_: object) -> None:
+            recording.set()
+            await asyncio.Event().wait()
+
+        agent._instrumentor._node = slow  # pyrefly: ignore[bad-assignment]
+        with runtime.collect_runs() as runs:
+            task = asyncio.create_task(agent.arun("refund"))
+            await recording.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        (run,) = runs
+        assert run.execution.status is ExecutionStatus.CANCELLED
+        await runtime.close()
+
+    asyncio.run(scenario())

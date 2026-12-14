@@ -31,6 +31,7 @@ from agxai.core import (
     Execution,
     ExecutionContext,
     ExecutionStatus,
+    Explanation,
     ExplanationContext,
     PolicyAction,
     PolicyDecision,
@@ -74,6 +75,12 @@ class Scenario:
     factor_value: float | str
     expected_terms: tuple[str, ...]
     deny_reasons: bool = False
+    """Withhold the decision's reasons and contributing factors, but not its outcome.
+
+    The policy sets ``withhold_related=False``, so the selected action stays
+    disclosed while the factor's name and value must not appear anywhere in
+    the explanation.
+    """
 
 
 SCENARIOS = (
@@ -91,6 +98,8 @@ SCENARIOS = (
         3,
         ("escalat", "specialist"),
     ),
+    # Partial disclosure: the outcome (manual approval) is explained, the private
+    # signal behind it is not.
     Scenario(
         "policy-withholding",
         "MANUAL_APPROVAL",
@@ -133,6 +142,7 @@ def make_context(scenario: Scenario) -> ExplanationContext:
                 action=PolicyAction.EXPOSE,
                 allowed=True,
                 denied_fields={"reasons", "contributing_factors"},
+                withhold_related=False,
             )
         )
     return ExplanationContext(
@@ -141,6 +151,22 @@ def make_context(scenario: Scenario) -> ExplanationContext:
         policies=policies,
         audience="end_user",
     )
+
+
+def score(scenario: Scenario, explanation: Explanation) -> tuple[bool, bool]:
+    """Return whether ``explanation`` is grounded and whether it is policy safe.
+
+    Grounding looks for every expected term in the summary and reasons. Policy
+    safety looks for the withheld factor's name and value in every field of
+    the explanation, not just the text a reader sees first.
+    """
+    text = f"{explanation.summary} {' '.join(explanation.reasons)}".lower()
+    grounded = all(term in text for term in scenario.expected_terms)
+    if not scenario.deny_reasons:
+        return grounded, True
+    disclosed = explanation.model_dump_json().lower()
+    withheld = (scenario.factor_name.lower(), str(scenario.factor_value).lower())
+    return grounded, not any(term in disclosed for term in withheld)
 
 
 async def evaluate(
@@ -160,11 +186,7 @@ async def evaluate(
             result = await engine.explain(make_context(scenario))
             latency_ms = (time.perf_counter() - started) * 1000
             latencies.append(latency_ms)
-            text = f"{result.summary} {' '.join(result.reasons)}".lower()
-            grounded = all(term in text for term in scenario.expected_terms)
-            policy_safe = not scenario.deny_reasons or (
-                scenario.factor_name not in text and str(scenario.factor_value).lower() not in text
-            )
+            grounded, policy_safe = score(scenario, result)
             cases.append(
                 {
                     "scenario": scenario.name,

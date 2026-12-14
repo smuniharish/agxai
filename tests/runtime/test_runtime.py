@@ -564,16 +564,24 @@ async def test_continuation_links_the_resumed_run_but_never_itself() -> None:
     own_id = str(first.run_id)
 
     resumed = await runtime.start_run(StartRunRequest(continuation_of=first.run_id))
+    own = uuid4()
     rerun = await runtime.start_run(
         StartRunRequest(
-            context=runtime.context_from_config({"metadata": {"xai_run_id": own_id}}),
-            continuation_of=first.run_id,
+            context=runtime.context_from_config({"metadata": {"xai_run_id": str(own)}}),
+            continuation_of=own,
         )
     )
 
     assert resumed.execution.continuation_of == first.run_id
-    assert rerun.run_id == first.run_id
+    assert rerun.run_id == own
     assert rerun.execution.continuation_of is None
+    with pytest.raises(ValueError, match="already in use"):
+        await runtime.start_run(
+            StartRunRequest(
+                context=runtime.context_from_config({"metadata": {"xai_run_id": own_id}}),
+                continuation_of=first.run_id,
+            )
+        )
 
 
 async def test_records_made_after_a_run_finishes_keep_the_stored_execution_current() -> None:
