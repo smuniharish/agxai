@@ -9,8 +9,8 @@ derived from them. This page describes how that graph is stored and walked.
 `source_id` and `target_id` are entity IDs: the UUID of a recorded artifact,
 such as evidence or a decision, or any string that identifies an external
 entity, such as a URI or a database key. UUIDs and their string forms refer to
-the same entity, so `store.lineage(str(decision.id), ...)` finds links recorded
-with `decision.id`.
+the same entity, so `store.lineage(LineageQuery(entity_id=str(decision.id), context=...))`
+finds links recorded with `decision.id`.
 
 Each link is itself a record with its own `id`, timestamp, and
 `ExecutionContext`. It is stored like any other record and is scoped to the run

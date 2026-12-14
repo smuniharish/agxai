@@ -1382,6 +1382,11 @@ class XAIRuntime:
         read from a handle are its own and are not affected. Backups, exports,
         and copies made by a backend are outside the report.
 
+        The runtime does not authenticate or authorize the caller: the context's
+        scope selects records, and is not an access check. Authorize the caller
+        for the application, tenant, and run, and build the context from
+        trusted values, before calling it.
+
         Raises:
             RuntimeError: If the runtime is closed.
             ValueError: If a run being deleted has not finished; finish it first,
@@ -1416,10 +1421,12 @@ class XAIRuntime:
         store = self.registry.get(ProvenanceStore)
         if store is not None:
             results.append(await self._delete_from("store", store, True, context))
-        # Plugins are asked one at a time, so each outcome is attributable.
-        for plugin in self.plugins.plugins:
+        # Plugins are asked one at a time and reported by registration name, so
+        # each outcome is attributable even when two plugins share a class.
+        for registration in self.plugins.registrations:
+            plugin = registration.plugin
             outcome = await self._delete_from(
-                "plugin", plugin, plugin.supports_run_deletion, context
+                "plugin", plugin, plugin.supports_run_deletion, context, registration.name
             )
             results.append(outcome)
         observer = self.registry.get(ObservabilityProvider)
@@ -1442,19 +1449,31 @@ class XAIRuntime:
         provider: ProvenanceStore | XAIPlugin | ObservabilityProvider,
         supported: bool,
         context: ExecutionContext,
+        registration: str | None = None,
     ) -> SinkDeletion:
         name = type(provider).__name__
+
+        def report(
+            status: DeletionStatus, deleted: int | None = None, error: str | None = None
+        ) -> SinkDeletion:
+            return SinkDeletion(
+                sink=sink,
+                name=name,
+                registration=registration,
+                status=status,
+                deleted=deleted,
+                error=error,
+            )
+
         if not supported:
-            return SinkDeletion(sink=sink, name=name, status=DeletionStatus.UNSUPPORTED)
+            return report(DeletionStatus.UNSUPPORTED)
         with self._lifecycle_lock:
             closed = self._closed
             if not closed:
                 self._active_operations += 1
         if closed:
             # Shutdown began during the request: this sink was not asked, so its records remain.
-            return SinkDeletion(
-                sink=sink, name=name, status=DeletionStatus.FAILED, error="RuntimeError"
-            )
+            return report(DeletionStatus.FAILED, error="RuntimeError")
         try:
             with operation_scope(self):
                 async with asyncio.timeout(self.config.operation_timeout_seconds):
@@ -1464,17 +1483,18 @@ class XAIRuntime:
         except Exception as error:
             self._errors.append(error)
             logger.warning(
-                "agxai run deletion failed in %s %s: %s", sink, name, type(error).__name__
+                "agxai run deletion failed in %s %s: %s",
+                sink,
+                registration or name,
+                type(error).__name__,
             )
-            return SinkDeletion(
-                sink=sink, name=name, status=DeletionStatus.FAILED, error=type(error).__name__
-            )
+            return report(DeletionStatus.FAILED, error=type(error).__name__)
         finally:
             with self._lifecycle_lock:
                 self._active_operations -= 1
                 if self._active_operations == 0 and self._drained is not None:
                     self._drained.set_result(None)
-        return SinkDeletion(sink=sink, name=name, status=DeletionStatus.COMPLETED, deleted=deleted)
+        return report(DeletionStatus.COMPLETED, deleted=deleted)
 
     async def flush(self) -> None:
         """Flush the observability provider and every plugin as one in-flight operation.

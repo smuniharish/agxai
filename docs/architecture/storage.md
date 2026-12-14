@@ -74,12 +74,16 @@ from agxai import DeleteRunRequest
 report = await runtime.delete_run(DeleteRunRequest(context=run.execution.context))
 if not report.complete:
     for item in report.failed + report.unsupported:
-        print(item.sink, item.name, item.status, item.error)
+        print(item.sink, item.registration or item.name, item.status, item.error)
 ```
 
 The request is scoped by application, tenant, and run ID; it never touches
 another tenant, application, or run. The report has one `SinkDeletion` per
-place, with one of three outcomes:
+place, in a fixed order (runtime, store, plugins in registration order,
+observability provider). `name` is the place's class. For a plugin,
+`registration` is its [registration name](plugins.md#plugins), so two
+instances of one class are told apart; it is `None` for the other places, which
+have one registration each. Each place has one of three outcomes:
 
 | Status | Meaning | `deleted` |
 | --- | --- | --- |
@@ -112,6 +116,54 @@ Some limits always apply:
 - **No transaction across places.** Each place deletes independently, and
   there is no durable outbox; a crash mid-request leaves the places that were
   not reached unchanged, and a retry finishes them.
+
+### Authorizing a deletion
+
+`delete_run` deletes whatever run its context names. It does not know who is
+asking: the application, tenant, and run scope selects and isolates records,
+but it is not authentication or authorization, and an `ExecutionContext` is
+plain data that anyone can construct. Your application must decide whether
+the caller may delete the run before calling it:
+
+1. Authenticate the caller.
+2. Authorize them for the application and for the tenant. Take both from your
+   configuration and the authenticated identity, never from the request body.
+3. Check that they may delete this particular run, for example that your own
+   record of the run belongs to their tenant.
+4. Build the context from those trusted values, call `delete_run`, and act on
+   the report.
+
+```python
+from uuid import UUID
+
+from agxai import DeleteRunRequest, ExecutionContext, RunDeletionReport
+
+
+async def erase_run(principal, run_id: UUID) -> RunDeletionReport:
+    # `principal` comes from your authentication; `authorize`, `runs`,
+    # `retry_later`, and `open_erasure_ticket` are your application's code.
+    authorize(principal, "runs:delete", application=APPLICATION_ID, tenant=principal.tenant_id)
+    record = await runs.get(run_id=run_id, tenant_id=principal.tenant_id)
+    if record is None:
+        raise PermissionError("no such run for this tenant")
+    authorize(principal, "runs:delete", run=record)
+
+    context = ExecutionContext(
+        application_id=APPLICATION_ID,
+        tenant_id=principal.tenant_id,
+        graph_id=record.graph_id,
+        run_id=run_id,
+    )
+    report = await runtime.delete_run(DeleteRunRequest(context=context))
+    if report.failed:
+        await retry_later(run_id)  # repeat the same request; it is safe to repeat
+    if report.unsupported:
+        await open_erasure_ticket(run_id, report.unsupported)  # erase in those backends
+    return report
+```
+
+Record who requested each deletion and the report in your own audit log;
+`agxai` keeps no record of deletions.
 
 ## Using a database
 

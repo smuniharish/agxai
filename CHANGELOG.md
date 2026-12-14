@@ -53,6 +53,16 @@ records are unaffected.
   as unsupported and keep working unchanged. The built-in OpenTelemetry and
   Langfuse adapters cannot delete exported data and report so. Tracing
   backends, backups, and earlier exports are never erased by AGXAI.
+- Plugin registrations have names unique within their runtime.
+  `PluginManager.add` also accepts a `PluginRegistration(plugin=..., name=...)`
+  with an explicit name (letters, digits, `_`, `.`, `:`, `-`; at most 128
+  characters; a duplicate raises `ValueError`). Without one, the first
+  instance of a class is named after the class and later instances get `-2`,
+  `-3`, and so on, in registration order. `PluginManager.registrations` lists
+  them, and `SinkDeletion` gains an optional `registration` field, so a
+  deletion report distinguishes two instances of the same plugin class.
+  Existing plugins need no change, and `plugins` still returns the plugin
+  instances.
 
 ### Fixed
 
@@ -96,6 +106,15 @@ records are unaffected.
 - The public API test discovers every exported AGXAI-owned class and function,
   including inherited methods, and fails if an operation takes more than one
   request object, with named exemptions for framework-required signatures.
+- The PostgreSQL store guide shows the current `ProvenanceStore` signatures
+  (`get`, `parents`, and `children` take a `RecordLookup`; `lineage` takes a
+  `LineageQuery`) and describes each method's scope, lineage, pool ownership,
+  and erasure through `XAIRuntime.delete_run`. The provenance page and the
+  README deletion example were corrected the same way; a test rejects the
+  obsolete signatures.
+- The security and storage pages state that `delete_run` does not
+  authenticate or authorize the caller, and show the checks an application
+  makes before calling it.
 
 ### Dependencies
 

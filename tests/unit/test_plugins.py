@@ -1,10 +1,18 @@
 import asyncio
-from typing import Any
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
 
-from agxai import Decision, DecisionFactor, Evidence, PluginManager, XAIPlugin
+from agxai import (
+    Decision,
+    DecisionFactor,
+    Evidence,
+    PluginManager,
+    PluginRegistration,
+    XAIPlugin,
+)
 from agxai.policy import REDACTED
 from tests.helpers import RecordingPlugin, context
 
@@ -24,6 +32,81 @@ def test_plugins_are_validated_when_added() -> None:
     plugin = manager.add(RecordingPlugin())
 
     assert manager.plugins == (plugin,)
+
+
+def test_every_registration_gets_a_unique_name_in_registration_order() -> None:
+    manager = PluginManager()
+    first = manager.add(RecordingPlugin("first"))
+    named = manager.add(PluginRegistration(plugin=RecordingPlugin("named"), name="analytics"))
+    second = manager.add(RecordingPlugin("second"))
+    # An explicit name that a later fallback would use is skipped by the fallback.
+    manager.add(PluginRegistration(plugin=RecordingPlugin("taken"), name="RecordingPlugin-3"))
+    third = manager.add(RecordingPlugin("third"))
+    # The same instance registered twice is two registrations.
+    again = manager.add(first)
+
+    assert [
+        (item.name, cast("RecordingPlugin", item.plugin).name) for item in manager.registrations
+    ] == [
+        ("RecordingPlugin", "first"),
+        ("analytics", "named"),
+        ("RecordingPlugin-2", "second"),
+        ("RecordingPlugin-3", "taken"),
+        ("RecordingPlugin-4", "third"),
+        ("RecordingPlugin-5", "first"),
+    ]
+    assert manager.plugins[0] is first is again
+    assert manager.plugins[2] is second
+    assert manager.plugins[4] is third
+    assert cast("RecordingPlugin", named).name == "named"
+    # Names are fixed at registration, so reading them again gives the same names.
+    assert manager.registrations == manager.registrations
+
+
+def test_duplicate_and_unsafe_registration_names_are_rejected() -> None:
+    manager = PluginManager()
+    manager.add(RecordingPlugin())
+    manager.add(PluginRegistration(plugin=RecordingPlugin(), name="primary"))
+
+    for taken in ("primary", "RecordingPlugin"):
+        with pytest.raises(ValueError, match="already registered"):
+            manager.add(PluginRegistration(plugin=RecordingPlugin(), name=taken))
+    for unsafe in ("", "postgresql://user:hunter2@db/xai", "password=hunter2", "a b", "x" * 129):
+        with pytest.raises(ValidationError):
+            PluginRegistration(plugin=RecordingPlugin(), name=unsafe)
+    with pytest.raises(ValidationError):
+        PluginRegistration(plugin=object(), name="bad")  # pyrefly: ignore[bad-argument-type]
+    assert [item.name for item in manager.registrations] == ["RecordingPlugin", "primary"]
+
+
+async def test_named_registrations_receive_every_call_and_close_once() -> None:
+    log: list[str] = []
+    primary = RecordingPlugin("primary", log=log)
+    analytics = RecordingPlugin("analytics", log=log)
+    manager = PluginManager()
+    manager.add(PluginRegistration(plugin=primary, name="primary"))
+    manager.add(PluginRegistration(plugin=analytics, name="analytics"))
+    artifact = Evidence(evidence_type="rule", context=context())
+
+    await manager.record(artifact)
+    await manager.close()
+    await manager.close()
+
+    assert primary.artifacts == analytics.artifacts == [artifact]
+    assert log == ["primary.record", "analytics.record", "analytics.close", "primary.close"]
+    with pytest.raises(RuntimeError, match="closed"):
+        manager.add(PluginRegistration(plugin=RecordingPlugin(), name="late"))
+    assert len(manager.registrations) == 2
+
+
+def test_concurrent_registrations_get_distinct_names() -> None:
+    manager = PluginManager()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda _: manager.add(RecordingPlugin()), range(64)))
+
+    names = [item.name for item in manager.registrations]
+    assert len(set(names)) == 64
+    assert set(names) == {"RecordingPlugin", *(f"RecordingPlugin-{n}" for n in range(2, 65))}
 
 
 async def test_every_plugin_receives_every_call_in_order() -> None:

@@ -17,24 +17,49 @@ installs. In your own project, add it to your dependencies.
 
 ## Subclassing `ProvenanceStore`
 
-A store implements six methods and inherits the rest:
+A store implements six abstract methods and inherits `lineage` and `close`. The
+signatures are those of the `ProvenanceStore` base class:
 
 ```python
-class PostgresProvenanceStore(ProvenanceStore):
-    async def write(self, item): ...  # insert or replace one record
-    async def get(self, entity_id, *, context): ...  # one record by ID, in one run
-    async def query(self, query): ...  # records of one application and tenant
-    async def parents(self, entity_id, *, context): ...  # links into an entity, in one run
-    async def children(self, entity_id, *, context): ...  # links out of an entity, in one run
-    async def delete_run(self, context): ...  # erase one run, return the row count
+from collections.abc import AsyncIterator, Sequence
 
-    async def close(self): ...  # optional: the inherited close does nothing
+from agxai import (
+    CanonicalEvent,
+    Execution,
+    ExecutionContext,
+    LineageQuery,
+    ProvenanceLink,
+    ProvenanceStore,
+    RecordLookup,
+    StoreQuery,
+)
+
+type StoredItem = Execution | ProvenanceLink | CanonicalEvent
+
+
+class PostgresProvenanceStore(ProvenanceStore):
+    async def write(self, item: StoredItem) -> None: ...
+    async def get(self, lookup: RecordLookup) -> StoredItem | None: ...
+    def query(self, query: StoreQuery) -> AsyncIterator[StoredItem]: ...  # an async generator
+    async def parents(self, lookup: RecordLookup) -> Sequence[ProvenanceLink]: ...
+    async def children(self, lookup: RecordLookup) -> Sequence[ProvenanceLink]: ...
+    async def delete_run(self, context: ExecutionContext) -> int: ...
+
+    # Inherited; override only for a native query or to release resources.
+    # async def lineage(self, query: LineageQuery) -> Sequence[ProvenanceLink]
+    # async def close(self) -> None
 ```
 
-`lineage` is inherited. It walks `parents` breadth-first, nearest first, and
-visits each entity once, so every store gets the same lineage semantics. A
-store can override it with a faster native query, such as a recursive SQL
-query.
+| Method | What the example does |
+| --- | --- |
+| `write(item)` | Upserts one row keyed by application, tenant, run, record type, and ID. Writing the same record again replaces it, so retries are idempotent. |
+| `get(lookup)` | Searches only the application, tenant, and run of `lookup.context` for `lookup.entity_id`. Returns `None` when nothing matches, and raises `LookupError` when records of different types in the run share the ID. |
+| `query(query)` | Accepts a `StoreFilter` and raises `TypeError` for any other `StoreQuery`. Always filters on `application_id` and `tenant_id`; `run_id`, `item_type`, `limit`, and `offset` narrow it further. Results are in a stable order. |
+| `parents(lookup)` | Provenance links whose `target_id` is `lookup.entity_id`, in the lookup's run. |
+| `children(lookup)` | Provenance links whose `source_id` is `lookup.entity_id`, in the lookup's run. |
+| `delete_run(context)` | Deletes every row of the context's application, tenant, and run in one statement and returns the row count; `0` when none remain, so repeating it is safe. |
+| `lineage(query)` | Inherited. Walks `parents` breadth-first, nearest first, up to `query.max_depth` hops (default 100), returning each link once, so cycles end. A store can override it with a recursive SQL query that keeps these semantics. |
+| `close()` | Closes the connection pool if the store created it. |
 
 Writes are upserts on the record's application, tenant, run, type, and ID, so a
 record in one tenant or run can never replace another's, even if their IDs are
@@ -150,10 +175,17 @@ columns; tenant-wide queries use `agxai_tenant_time_idx`.
   by `delete_run`) on `agxai_records`, and open the store with
   `await store.open(create_schema=False)`.
 - **Erasure and retention.** Records are kept until you delete them. To erase
-  one run, call `await store.delete_run(context)` with the run's
-  `ExecutionContext`; it returns the number of rows deleted. To apply a
+  one run everywhere `agxai` can reach (this store, plugins, observability, and
+  the runtime's run handles), call
+  `await runtime.delete_run(DeleteRunRequest(context=context))` and check the
+  report; see [Deleting a run](../architecture/storage.md#deleting-a-run),
+  including [who may delete](../architecture/storage.md#authorizing-a-deletion).
+  `await store.delete_run(context)` erases the run from this table only and
+  returns the number of rows deleted. Deletion filters on the application,
+  tenant, and run, so it never removes another tenant's rows. To apply a
   retention period across runs, use SQL, for example
   `DELETE FROM agxai_records WHERE timestamp < now() - interval '400 days'`.
+  Backups and replicas keep their own copies.
 
 ## Tests
 

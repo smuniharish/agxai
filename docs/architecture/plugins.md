@@ -81,6 +81,24 @@ plugin receives every call, even when another plugin fails. The failures are
 then raised together, as an `ExceptionGroup` if there are several, and handled
 by the failure mode once. Plugins are closed in reverse registration order.
 
+Every registration has a name that is unique within the runtime and fixed when
+it is added. By default it is the class name, followed by `-2`, `-3`, and so on
+for further instances of the same class. To choose it, for example to tell two
+archives apart in a deletion report, add a `PluginRegistration`:
+
+```python
+from agxai import PluginRegistration
+
+runtime.plugins.add(PluginRegistration(plugin=Archive(), name="primary"))
+runtime.plugins.add(PluginRegistration(plugin=Archive(), name="analytics"))
+```
+
+Adding a name that is already registered raises `ValueError`. Names may hold
+only letters, digits, `_`, `.`, `:`, and `-`, so a connection string cannot be
+one; they are diagnostic labels, so keep secrets out of them.
+`runtime.plugins.registrations` lists each plugin with its name, in
+registration order.
+
 ## Writing a provider
 
 Subclass the capability's base class and keep these contracts, and the

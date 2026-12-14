@@ -5,6 +5,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, ClassVar
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from agxai.core.models import (
     AttributionResult,
     Decision,
@@ -60,3 +62,24 @@ class XAIPlugin(ABC):
             NotImplementedError: Unless a subclass implements it.
         """
         raise NotImplementedError(f"{type(self).__name__} cannot delete run artifacts")
+
+
+class PluginRegistration(BaseModel):
+    """A plugin registered with a `PluginManager` under a name unique within it.
+
+    Pass one to `PluginManager.add` to choose the name, for example to tell two
+    instances of the same class apart in a `RunDeletionReport`. Without a name,
+    the manager names the plugin after its class, adding ``-2``, ``-3``, and so
+    on for further instances. Names are diagnostic labels: letters, digits,
+    ``_``, ``.``, ``:``, and ``-``, so a connection string cannot be one. Do not
+    put secrets in them. `PluginManager.registrations` always has the name set.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True)
+
+    plugin: XAIPlugin = Field(description="The registered plugin instance.")
+    name: str | None = Field(
+        default=None,
+        pattern=r"^\w[\w.:-]{0,127}$",
+        description="The registration name; assigned by the manager when omitted.",
+    )

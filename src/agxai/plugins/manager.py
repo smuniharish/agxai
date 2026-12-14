@@ -24,7 +24,7 @@ from agxai.core.models import (
 )
 from agxai.policy import sanitize_model
 
-from .base import SemanticArtifact, XAIPlugin
+from .base import PluginRegistration, SemanticArtifact, XAIPlugin
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable
@@ -47,7 +47,7 @@ class PluginManager:
         _prepare: Callable[[SemanticArtifact], SemanticArtifact] | None = None,
         _admit: Callable[[], None] | None = None,
     ) -> None:
-        self._plugins: list[XAIPlugin] = []
+        self._registrations: list[PluginRegistration] = []
         self._lock = threading.Lock()
         self._prepare = _prepare
         self._admit = _admit
@@ -61,17 +61,45 @@ class PluginManager:
     def plugins(self) -> tuple[XAIPlugin, ...]:
         """The registered plugins, in registration order."""
         with self._lock:
-            return tuple(self._plugins)
+            return tuple(item.plugin for item in self._registrations)
 
-    def add(self, plugin: XAIPlugin) -> XAIPlugin:
-        """Register ``plugin``; raises `TypeError` if it does not subclass `XAIPlugin`."""
-        if not isinstance(plugin, XAIPlugin):
-            raise TypeError(f"{type(plugin).__name__} does not subclass XAIPlugin")
+    @property
+    def registrations(self) -> tuple[PluginRegistration, ...]:
+        """Each registered plugin with its registration name, in registration order."""
+        with self._lock:
+            return tuple(self._registrations)
+
+    def add(self, plugin: XAIPlugin | PluginRegistration) -> XAIPlugin:
+        """Register a plugin, optionally under a chosen name, and return the plugin.
+
+        Pass a `PluginRegistration` to choose the name. Otherwise the plugin is
+        named after its class, with ``-2``, ``-3``, and so on for further
+        instances, so every registration has a name unique within the manager.
+
+        Raises:
+            TypeError: If the plugin does not subclass `XAIPlugin`.
+            ValueError: If a plugin is already registered under the chosen name.
+            RuntimeError: If the manager is closed.
+        """
+        registration = plugin if isinstance(plugin, PluginRegistration) else None
+        target = plugin.plugin if isinstance(plugin, PluginRegistration) else plugin
+        if not isinstance(target, XAIPlugin):
+            raise TypeError(f"{type(target).__name__} does not subclass XAIPlugin")
         with self._lock:
             if self._sealed:
                 raise RuntimeError("plugin manager is closed")
-            self._plugins.append(plugin)
-        return plugin
+            taken = {item.name for item in self._registrations}
+            name = registration.name if registration is not None else None
+            if name is None:
+                base = type(target).__name__[:100]
+                name, number = base, 1
+                while name in taken:
+                    number += 1
+                    name = f"{base}-{number}"
+            elif name in taken:
+                raise ValueError(f"a plugin is already registered as {name!r}")
+            self._registrations.append(PluginRegistration(plugin=target, name=name))
+        return target
 
     async def record(self, artifact: SemanticArtifact) -> None:
         """Validate and sanitize ``artifact``, then deliver it to every plugin."""
@@ -154,7 +182,7 @@ class PluginManager:
             if self._closed:
                 raise RuntimeError("plugin manager is closed")
             self._active += 1
-            return tuple(self._plugins)
+            return tuple(item.plugin for item in self._registrations)
 
     def _finish(self) -> None:
         with self._lock:

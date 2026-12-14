@@ -70,7 +70,7 @@ from .observability import (
     NoOpObservability,
     OpenTelemetryObservability,
 )
-from .plugins import PluginManager, SemanticArtifact, XAIPlugin
+from .plugins import PluginManager, PluginRegistration, SemanticArtifact, XAIPlugin
 from .policy import DefaultCapturePolicy, DefaultPolicyProvider, Redactor
 from .runtime import (
     RUN_ID_METADATA_KEY,
@@ -139,6 +139,7 @@ __all__ = [
     "ObservabilityProvider",
     "OpenTelemetryObservability",
     "PluginManager",
+    "PluginRegistration",
     "PolicyAction",
     "PolicyDecision",
     "PolicyProvider",

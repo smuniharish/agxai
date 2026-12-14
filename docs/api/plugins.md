@@ -14,4 +14,6 @@ runtime.plugins.add(MyArchive())
 
 ::: agxai.plugins.base.XAIPlugin
 
+::: agxai.plugins.base.PluginRegistration
+
 ::: agxai.plugins.manager.PluginManager

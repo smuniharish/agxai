@@ -94,7 +94,7 @@ Providers and lifecycle:
 | `register(provider)` | Replace the provider of every capability the provider subclasses, for example `runtime.register(MyPolicy())`. |
 | `registry` | The `Registry`; `registry.require(ProvenanceStore)` returns the active store. |
 | `errors` | The last 100 instrumentation errors, newest last. |
-| `delete_run(DeleteRunRequest(context=...)) -> RunDeletionReport` | Delete one finished run from the runtime's handles, the store, and every plugin or observability provider that supports deletion. Reports each place as `COMPLETED`, `UNSUPPORTED`, or `FAILED`; never raises for a sink failure. `report.complete` is true only when every place deleted. Tracing backends, backups, and exports are not erased. |
+| `delete_run(DeleteRunRequest(context=...)) -> RunDeletionReport` | Delete one finished run from the runtime's handles, the store, and every plugin or observability provider that supports deletion. Reports each place as `COMPLETED`, `UNSUPPORTED`, or `FAILED`; never raises for a sink failure. `report.complete` is true only when every place deleted. Plugin entries carry their registration name in `registration`. Tracing backends, backups, and exports are not erased. It does not authenticate or authorize the caller: authorize them for the application, tenant, and run, and build the context from trusted values, before calling it. |
 | `flush()` | Flush the observability provider and plugins. |
 | `close()` | Flush, then close the store, the observability provider, and plugins. Call it at shutdown. |
 
@@ -204,7 +204,12 @@ subclasses, and `register` raises `TypeError` when it subclasses none.
 evidence, decision, and memory record through `async record(artifact)`;
 `flush()` and `close()` are optional hooks. A plugin that persists records sets
 `supports_run_deletion = True` and implements `async delete_run(context) -> int`
-so that `XAIRuntime.delete_run` can erase them.
+so that `XAIRuntime.delete_run` can erase them. Each registration has a name
+unique within the runtime: the class name, then `-2`, `-3`, ... for further
+instances, or one chosen with
+`runtime.plugins.add(PluginRegistration(plugin=plugin, name="primary"))`
+(duplicate names raise `ValueError`). Deletion reports carry it as
+`SinkDeletion.registration`, so two instances of one class are told apart.
 
 An exposure `PolicyDecision` withholds the complete explanation by default
 when it restricts a field beyond built-in raw-content/private-memory

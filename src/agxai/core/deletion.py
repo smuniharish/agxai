@@ -41,6 +41,14 @@ class SinkDeletion(BaseModel):
 
     sink: Literal["store", "plugin", "observability", "runtime"]
     name: str = Field(description="The sink's class name.")
+    registration: str | None = Field(
+        default=None,
+        description=(
+            "For a plugin, its registration name, unique within the runtime, so two "
+            "instances of one class are told apart; None for the other sinks, which "
+            "have one registration each."
+        ),
+    )
     status: DeletionStatus
     deleted: int | None = Field(
         default=None, ge=0, description="Records the sink reported deleting, when completed."

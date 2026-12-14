@@ -249,3 +249,37 @@ def test_every_stored_record_type_can_be_decoded() -> None:
 def test_the_store_is_a_provenance_store_that_inherits_lineage() -> None:
     assert issubclass(PostgresProvenanceStore, ProvenanceStore)
     assert PostgresProvenanceStore.lineage is ProvenanceStore.lineage
+
+
+def test_the_postgres_guide_documents_the_current_store_contract() -> None:
+    import ast
+    import inspect
+    import re
+    from pathlib import Path
+
+    guide = (
+        Path(__file__).resolve().parents[2] / "docs" / "examples" / "postgres-store.md"
+    ).read_text(encoding="utf-8")
+    assert not re.search(r"entity_id\s*,\s*\*\s*,\s*context", guide)
+    section = guide[guide.index("## Subclassing `ProvenanceStore`") :]
+    code = section[
+        section.index("```python") + len("```python") : section.index(
+            "```\n", section.index("```python") + 9
+        )
+    ]
+    skeleton = next(node for node in ast.parse(code).body if isinstance(node, ast.ClassDef))
+    documented = {
+        node.name: [argument.arg for argument in node.args.args[1:]]
+        + [argument.arg for argument in node.args.kwonlyargs]
+        for node in skeleton.body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+    assert set(documented) == set(ProvenanceStore.__abstractmethods__)
+    for name, parameters in documented.items():
+        assert (
+            parameters == list(inspect.signature(getattr(ProvenanceStore, name)).parameters)[1:]
+        ), name
+    for inherited in ("lineage(self, query: LineageQuery)", "close(self)"):
+        assert inherited in code
+    assert list(inspect.signature(ProvenanceStore.lineage).parameters) == ["self", "query"]
+    assert set(documented) <= set(vars(PostgresProvenanceStore))

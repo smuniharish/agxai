@@ -17,10 +17,12 @@ from agxai import (
     FailureMode,
     FinishRunRequest,
     ObservabilityProvider,
+    PluginRegistration,
     PolicyAction,
     PolicyDecision,
     ProvenanceStore,
     Run,
+    RunDeletionReport,
     SinkDeletion,
     StartRunRequest,
     StoreFilter,
@@ -329,3 +331,109 @@ async def test_base_contracts_refuse_to_delete_until_implemented() -> None:
         assert provider.supports_run_deletion is False
         with pytest.raises(NotImplementedError):
             await provider.delete_run(context())
+
+
+def plugin_outcomes(report: RunDeletionReport) -> list[tuple[str, str | None, DeletionStatus]]:
+    return [
+        (item.name, item.registration, item.status)
+        for item in report.results
+        if item.sink == "plugin"
+    ]
+
+
+def plugin_runtime(*plugins: tuple[str, DeletingPlugin]) -> XAIRuntime:
+    runtime = make_runtime()
+    for name, plugin in plugins:
+        runtime.plugins.add(PluginRegistration(plugin=plugin, name=name))
+    return runtime
+
+
+async def test_two_instances_of_one_plugin_class_are_reported_apart() -> None:
+    primary, analytics = DeletingPlugin("primary"), DeletingPlugin("analytics")
+    runtime = plugin_runtime(("primary", primary), ("analytics", analytics))
+    run = await finished_run(runtime)
+    # The analytics copy holds one more record of the run than the primary copy.
+    analytics.artifacts.append(analytics.artifacts[0])
+
+    report = await runtime.delete_run(DeleteRunRequest(context=run.execution.context))
+
+    assert report.complete
+    assert [
+        (item.registration, item.deleted) for item in report.results if item.sink == "plugin"
+    ] == [("primary", 2), ("analytics", 3)]
+    assert all(item.name == "DeletingPlugin" for item in report.results if item.sink == "plugin")
+    # The other sinks have one registration each and carry no registration name.
+    assert [item.registration for item in report.results if item.sink != "plugin"] == [None] * 3
+
+
+@pytest.mark.parametrize(
+    ("fail_primary", "fail_analytics"), [(0, 0), (1, 0), (0, 1), (1, 1)], ids=str
+)
+async def test_each_instance_outcome_is_attributable_and_retries_reach_only_its_run(
+    fail_primary: int, fail_analytics: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    primary = DeletingPlugin("primary", fail_deletes=fail_primary)
+    analytics = DeletingPlugin("analytics", fail_deletes=fail_analytics)
+    runtime = plugin_runtime(("primary", primary), ("analytics", analytics))
+    run = await finished_run(runtime)
+    other_tenant = await finished_run(runtime, context(tenant="tenant-b", run_id=run.run_id))
+    same_tenant = await finished_run(runtime)
+    survivors = [_key(other_tenant.execution.context), _key(same_tenant.execution.context)]
+
+    with caplog.at_level(logging.WARNING, logger="agxai.runtime.runtime"):
+        first = await runtime.delete_run(DeleteRunRequest(context=run.execution.context))
+
+    expected = {
+        "primary": DeletionStatus.FAILED if fail_primary else DeletionStatus.COMPLETED,
+        "analytics": DeletionStatus.FAILED if fail_analytics else DeletionStatus.COMPLETED,
+    }
+    assert plugin_outcomes(first) == [
+        ("DeletingPlugin", name, status) for name, status in expected.items()
+    ]
+    assert first.complete is not (fail_primary or fail_analytics)
+    assert {item.registration for item in first.failed} == {
+        name for name, status in expected.items() if status is DeletionStatus.FAILED
+    }
+    for name in ("primary", "analytics"):
+        logged = f"plugin {name}: ConnectionError" in caplog.text
+        assert logged is (expected[name] is DeletionStatus.FAILED)
+    assert "PLUGIN-DELETE-SECRET" not in caplog.text
+
+    retry = await runtime.delete_run(DeleteRunRequest(context=run.execution.context))
+
+    assert retry.complete
+    # Registration names are stable across requests to the same runtime.
+    assert plugin_outcomes(retry) == [
+        ("DeletingPlugin", "primary", DeletionStatus.COMPLETED),
+        ("DeletingPlugin", "analytics", DeletionStatus.COMPLETED),
+    ]
+    assert [item.deleted for item in retry.results if item.sink == "plugin"] == [
+        2 if fail_primary else 0,
+        2 if fail_analytics else 0,
+    ]
+    for plugin in (primary, analytics):
+        assert {_key(ctx) for ctx in plugin.requests} == {_key(run.execution.context)}
+        assert sorted({_key(item.context) for item in plugin.artifacts}, key=str) == sorted(
+            survivors, key=str
+        )
+
+
+async def test_unnamed_instances_are_named_after_their_class_in_registration_order() -> None:
+    first, second, other = DeletingPlugin(), DeletingPlugin(), RecordingPlugin()
+    runtime = make_runtime(first, second, other)
+    run = await finished_run(runtime)
+
+    report = await runtime.delete_run(DeleteRunRequest(context=run.execution.context))
+    again = await runtime.delete_run(DeleteRunRequest(context=run.execution.context))
+
+    assert plugin_outcomes(report) == [
+        ("DeletingPlugin", "DeletingPlugin", DeletionStatus.COMPLETED),
+        ("DeletingPlugin", "DeletingPlugin-2", DeletionStatus.COMPLETED),
+        ("RecordingPlugin", "RecordingPlugin", DeletionStatus.UNSUPPORTED),
+    ]
+    assert [item.registration for item in again.results] == [
+        item.registration for item in report.results
+    ]
+    # Reports serialize deterministically and round-trip with their registration names.
+    assert report.model_dump_json() == report.model_copy().model_dump_json()
+    assert RunDeletionReport.model_validate_json(report.model_dump_json()) == report
