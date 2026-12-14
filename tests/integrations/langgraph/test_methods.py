@@ -9,7 +9,6 @@ from langgraph.graph import END, START, StateGraph
 from agxai import (
     Execution,
     ExecutionStatus,
-    ProvenanceStore,
     XAIConfig,
     XAIRuntime,
 )
@@ -30,7 +29,7 @@ def failing_on_one(state: State) -> State:
 
 
 def make_runtime() -> XAIRuntime:
-    return XAIRuntime(application_id="app", tenant_id="tenant")
+    return XAIRuntime(XAIConfig(application_id="app", tenant_id="tenant"))
 
 
 def recording_node(runtime: XAIRuntime):
@@ -326,7 +325,7 @@ async def test_streams_accept_iterators_without_close_methods() -> None:
 
 async def test_failures_while_recording_a_failed_run_are_logged_not_raised(caplog) -> None:
     runtime = XAIRuntime(config=XAIConfig(failure_mode="fail_closed"))
-    runtime.register(ProvenanceStore, FailingStore(only=(ExecutionFailedEvent,)))
+    runtime.register(FailingStore(only=(ExecutionFailedEvent,)))
     graph = runtime.instrument(linear_graph(("boom", failing_on_one)))
 
     with caplog.at_level(logging.ERROR), pytest.raises(ValueError, match="node failed"):

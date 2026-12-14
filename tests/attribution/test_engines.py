@@ -31,7 +31,7 @@ async def test_rule_scores_follow_callable_constant_weight_then_default_preceden
         ],
     )
     engine = RuleBasedAttribution(
-        {
+        rules={
             "by_callable": lambda factor, _: 2 * float(cast("float", factor.value)),
             "by_constant": 0.25,
         },
@@ -90,7 +90,7 @@ async def test_conflicting_duplicate_evidence_ids_are_rejected() -> None:
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
 async def test_non_finite_rule_scores_are_rejected(bad: float) -> None:
-    engine = RuleBasedAttribution({"risk": lambda *_: bad})
+    engine = RuleBasedAttribution(rules={"risk": lambda *_: bad})
 
     with pytest.raises(ValueError, match="factor 'risk'"):
         await engine.attribute(explanation_context())

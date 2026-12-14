@@ -32,10 +32,13 @@ from agxai import (
     EvidenceType,
     ExplanationRequest,
     SourceReferenceInput,
+    XAIConfig,
     XAIRuntime,
 )
 
-runtime = XAIRuntime(application_id="support", tenant_id="acme", graph_id="refund-assistant")
+runtime = XAIRuntime(
+    XAIConfig(application_id="support", tenant_id="acme", graph_id="refund-assistant")
+)
 
 POLICIES = [
     Document(
@@ -171,7 +174,7 @@ async def main() -> None:
         ),
     )
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=run.decisions[0].id, audience="end_user"), run=run
+        ExplanationRequest(decision_id=run.decisions[0].id, audience="end_user")
     )
     show(
         "Explanation",

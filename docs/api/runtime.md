@@ -5,9 +5,11 @@ for one application. See [Runtime architecture](../architecture/runtime.md) for
 how runs, context propagation, concurrency, and failures work.
 
 ```python
-from agxai import XAIRuntime
+from agxai import XAIConfig, XAIRuntime
 
-runtime = XAIRuntime(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
+runtime = XAIRuntime(
+    XAIConfig(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
+)
 graph = runtime.instrument(compiled_graph)
 ```
 

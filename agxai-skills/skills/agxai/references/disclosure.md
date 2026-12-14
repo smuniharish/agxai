@@ -20,12 +20,12 @@ from agxai import (
 class CustomerSafePolicy(PolicyProvider):
     """End users see the outcome and reasons; other audiences see everything."""
 
-    async def evaluate(self, context: ExplanationContext, action: PolicyAction) -> PolicyDecision:
+    async def evaluate(self, context: ExplanationContext) -> PolicyDecision:
         end_user = context.audience == Audience.END_USER
         return PolicyDecision(
             context=context.execution.context,
             policy_id="customer-safe",
-            action=action,
+            action=PolicyAction.EXPOSE,
             allowed=True,
             audience=context.audience,
             denied_fields={"contributing_factors", "supporting_evidence"} if end_user else set(),
@@ -34,7 +34,7 @@ class CustomerSafePolicy(PolicyProvider):
         )
 
 
-runtime.register(PolicyProvider, CustomerSafePolicy())
+runtime.register(CustomerSafePolicy())
 ```
 
 - Withholding `contributing_factors` also removes factor values from
@@ -56,7 +56,7 @@ select from approved sentences, both opt-ins are required:
 from agxai import ExplanationEngine, LLMExplanationEngine, XAIConfig, XAIRuntime
 
 runtime = XAIRuntime(XAIConfig(llm_explanation_enabled=True, operation_timeout_seconds=60))
-runtime.register(ExplanationEngine, LLMExplanationEngine(model, enabled=True, timeout=45))
+runtime.register(LLMExplanationEngine(model=model, enabled=True, timeout=45))
 ```
 
 The model receives only the approved summary and reasons, schema, and fixed

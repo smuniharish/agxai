@@ -13,13 +13,13 @@ providers export to an in-memory span exporter, so no network time is included.
 
 | Scenario | p50 ms | p95 ms | p99 ms | Peak memory |
 | --- | ---: | ---: | ---: | ---: |
-| `baseline` | 6.73 | 8.10 | 9.48 | 0.24 MiB |
-| instrumented, no provider | 66.73 | 72.36 | 76.43 | 2.65 MiB |
-| instrumented, OpenTelemetry | 88.97 | 100.14 | 102.20 | 5.13 MiB |
-| instrumented, Langfuse | 85.95 | 99.82 | 112.04 | 5.86 MiB |
+| `baseline` | 11.60 | 12.65 | 13.55 | 0.25 MiB |
+| instrumented, no provider | 103.26 | 113.11 | 123.68 | 5.84 MiB |
+| instrumented, OpenTelemetry | 127.41 | 140.17 | 154.08 | 8.34 MiB |
+| instrumented, Langfuse | 136.10 | 160.57 | 167.86 | 9.03 MiB |
 
 - **Instrumentation has substantial overhead in this traced workload.**
-  The no-provider scenario is about 60 ms slower at p50 than the baseline.
+  The no-provider scenario is about 90 ms slower at p50 than the baseline.
   Revalidation and defensive copying add work, but this whole-run benchmark
   does not isolate their individual costs.
 - **Provider costs vary by workload.** Compare adapters on your own deployment
@@ -37,9 +37,9 @@ events:
 
 | Provider | p50 ms | p95 ms | p99 ms |
 | --- | ---: | ---: | ---: |
-| No provider | 0.055 | 0.079 | 0.148 |
-| OpenTelemetry | 0.091 | 0.200 | 0.340 |
-| Langfuse | 0.190 | 0.343 | 0.507 |
+| No provider | 0.068 | 0.100 | 0.206 |
+| OpenTelemetry | 0.118 | 0.247 | 0.319 |
+| Langfuse | 0.247 | 0.471 | 0.649 |
 
 ## Environment
 
@@ -48,7 +48,8 @@ events:
 | CPU | Intel Core Ultra 7 265HX |
 | OS | Windows 11 |
 | Python | 3.15.2 |
-| Packages | agxai pre-2.0.0 development worktree, langgraph 1.2.24, opentelemetry-sdk 1.45.2, langfuse 5.2.0 |
+| Packages | agxai 2.0.1 development worktree (unreleased changes), langgraph 1.3.3, opentelemetry-sdk 1.46.1, langfuse 5.3.0 |
+| Measured | 2026-12-14 |
 
 Timings are taken with `tracemalloc` running, which slows every scenario,
 including `baseline`, by a similar amount. Compare scenarios with each other,

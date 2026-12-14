@@ -8,7 +8,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from agxai import ObservabilityProvider, XAIRuntime
+from agxai import FinishRunRequest, StartRunRequest, XAIRuntime
 from agxai.core import ExecutionStartedEvent
 from agxai.observability import (
     LangfuseObservability,
@@ -52,7 +52,7 @@ def test_langfuse_trace_context_joins_valid_traces_and_falls_back_to_the_run() -
 async def test_langfuse_adapter_sends_events_and_manages_only_owned_clients(
     monkeypatch, langfuse_sdk, langfuse_client
 ) -> None:
-    adapter = LangfuseObservability(langfuse_client)
+    adapter = LangfuseObservability(client=langfuse_client)
     item = ExecutionStartedEvent(context=context(trace_id="trace-8841"), sequence=0)
 
     await adapter.emit(item)
@@ -81,7 +81,7 @@ async def test_langfuse_adapter_sends_events_and_manages_only_owned_clients(
     await shared.close()
     assert (owned_client.flush.call_count, owned_client.shutdown.call_count) == (1, 0)
 
-    owned = LangfuseObservability(owned_client, owns_client=True)
+    owned = LangfuseObservability(client=owned_client, owns_client=True)
     await owned.close()
     assert (owned_client.flush.call_count, owned_client.shutdown.call_count) == (1, 1)
 
@@ -97,9 +97,11 @@ async def test_langfuse_adapter_with_the_real_sdk_exports_one_trace_per_run() ->
         span_exporter=exporter,
     )
     runtime = XAIRuntime()
-    runtime.register(ObservabilityProvider, LangfuseObservability(client))
-    run = await runtime.start_run({"metadata": {"trace_id": "not-hex"}})
-    await runtime.finish_run(run)
+    runtime.register(LangfuseObservability(client=client))
+    run = await runtime.start_run(
+        StartRunRequest(context=runtime.context_from_config({"metadata": {"trace_id": "not-hex"}}))
+    )
+    await runtime.finish_run(FinishRunRequest(run=run))
     await runtime.flush()
 
     spans = exporter.get_finished_spans()
@@ -175,7 +177,7 @@ async def test_otel_defaults_and_validation(otel) -> None:
     await global_tracer.flush()
     await global_tracer.close()
 
-    explicit = OpenTelemetryObservability(provider.get_tracer("custom"))
+    explicit = OpenTelemetryObservability(tracer=provider.get_tracer("custom"))
     assert explicit.tracer_provider is None
     with pytest.raises(ValueError, match="owns_provider requires a tracer_provider"):
         OpenTelemetryObservability(owns_provider=True)

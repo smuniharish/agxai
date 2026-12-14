@@ -20,7 +20,7 @@ def test_registry_is_instance_scoped() -> None:
     first, second = Registry(), Registry()
     provider = RecordingObservability()
 
-    assert first.register(ObservabilityProvider, provider) is provider
+    assert first.register(provider) is provider
     assert first.get(ObservabilityProvider) is provider
     assert first.require(ObservabilityProvider) is provider
     assert second.get(ObservabilityProvider) is None
@@ -32,13 +32,30 @@ def test_require_and_register_validate_providers() -> None:
 
     with pytest.raises(LookupError, match="ObservabilityProvider"):
         registry.require(ObservabilityProvider)
-    with pytest.raises(TypeError, match="does not subclass ProvenanceStore"):
-        registry.register(ProvenanceStore, object())
+    with pytest.raises(TypeError, match="does not subclass any of: ProvenanceStore"):
+        registry.register(object())
+
+
+def test_register_files_a_provider_under_every_capability_it_implements() -> None:
+    class Both(ObservabilityProvider, PolicyProvider):
+        async def emit(self, event: object) -> None: ...
+
+        async def evaluate(self, context: Any) -> Any: ...
+
+    registry = Registry()
+    provider = registry.register(Both())
+
+    assert registry.capabilities() == (ObservabilityProvider, PolicyProvider)
+    assert registry.require(ObservabilityProvider) is provider
+    assert registry.require(PolicyProvider) is provider
+    replacement = registry.register(RecordingObservability())
+    assert registry.require(ObservabilityProvider) is replacement
+    assert registry.require(PolicyProvider) is provider
 
 
 def test_remove_returns_the_provider() -> None:
     registry = Registry()
-    provider = registry.register(ObservabilityProvider, RecordingObservability())
+    provider = registry.register(RecordingObservability())
 
     assert registry.remove(ObservabilityProvider) is provider
     assert registry.remove(ObservabilityProvider) is None
@@ -61,8 +78,8 @@ def test_structurally_matching_classes_are_rejected() -> None:
         async def close(self) -> None: ...
 
     runtime = XAIRuntime()
-    with pytest.raises(TypeError, match="does not subclass ObservabilityProvider"):
-        runtime.register(ObservabilityProvider, LooksLikeObservability())  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(TypeError, match="LooksLikeObservability does not subclass any of"):
+        runtime.register(LooksLikeObservability())  # pyrefly: ignore[bad-argument-type]
     with pytest.raises(TypeError, match="does not subclass XAIPlugin"):
         runtime.plugins.add(LooksLikePlugin())  # pyrefly: ignore[bad-argument-type]
 

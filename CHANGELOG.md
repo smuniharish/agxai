@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+Every AGXAI-owned public operation now takes exactly one explicit request
+object. Framework-required signatures (LangChain callbacks, `Runnable` methods,
+context managers) are unchanged. There is no compatibility layer; the package
+version and the canonical `schema_version` (`2.0.0`) are unchanged, and stored
+records are unaffected.
+
+| Before | After |
+| --- | --- |
+| `XAIRuntime(config, registry, application_id=..., tenant_id=..., graph_id=..., plugins=..., custom_state_capture=...)` | `XAIRuntime(XAIConfig(application_id=..., tenant_id=..., graph_id=..., custom_state_capture=...))`; add plugins with `runtime.plugins.add(plugin)` |
+| `start_run(config, continuation_of=...)` | `start_run(StartRunRequest(context=runtime.context_from_config(config), continuation_of=...))` |
+| `finish_run(run, error, cancelled=..., interrupts=..., pending_nodes=...)` | `finish_run(FinishRunRequest(run=run, error=..., cancelled=..., interrupts=..., pending_nodes=...))` |
+| `record_*(request, run=run)` | `record_*(request)` inside `with runtime.activate_run(run):` |
+| `explain_decision(request, run=run)` | `explain_decision(request)`; the runtime finds the run that recorded the decision |
+| `record_artifact(artifact, run=run)` | `record_artifact(artifact)`; the artifact's context selects the run |
+| `register(Capability, provider)` | `register(provider)`, which registers the provider for every capability it subclasses |
+| `FrameworkInstrumentor.capture(config)` / `capture_sync(config)` | `capture(StartRunRequest(...))` / `capture_sync(StartRunRequest(...))` |
+| `PolicyProvider.evaluate(context, action)` | `evaluate(context)`, returning an `EXPOSE` decision |
+| `ProvenanceStore.get/parents/children(entity_id, context=...)` | `get/parents/children(RecordLookup(entity_id=..., context=...))` |
+| `ProvenanceStore.lineage(entity_id, context=..., max_depth=...)` | `lineage(LineageQuery(entity_id=..., context=..., max_depth=...))` |
+| `PluginManager(plugins=...)` | `PluginManager()` and `add(plugin)` |
+| `sanitize_value/sanitize_mapping/sanitize_model(value, redact_emails=..., redact_phone_numbers=..., patterns=...)` | `Redactor(redact_emails=..., redact_phone_numbers=..., patterns=...).value/mapping/model(value)`; the module functions apply the default redaction only |
+| Positional provider constructor arguments | Keyword-only: `RuleBasedAttribution(rules=...)`, `HybridAttribution(rule_based=..., evidence=...)`, `LLMExplanationEngine(model=...)`, `LangfuseObservability(client=...)`, `OpenTelemetryObservability(tracer=...)` |
+
+- New request models `StartRunRequest`, `FinishRunRequest`, `RecordLookup`,
+  and `LineageQuery`, and the `Redactor` class, are exported from `agxai`.
+  `RunInterrupt` moved to `agxai.core.inputs` and is still exported from
+  `agxai`.
+- `XAIConfig(capture_state=CaptureMode.CUSTOM)` without
+  `custom_state_capture` is rejected when the config is built.
+
+### Fixed
+
+- `finish_run` is idempotent and retry-safe. The first call fixes the outcome
+  and the IDs of every record and event it produces. A retry after a failed
+  store write or event delivery resumes the remaining steps, so interrupted
+  runs no longer record duplicate human interactions or `interrupt` events,
+  and terminal events are never delivered twice. Concurrent calls wait for
+  the call in progress, and a call with a different outcome raises
+  `ValueError`. Retries are in-process only; AGXAI provides no durable outbox.
+
+### Dependencies
+
+- Raised minimum versions: `langgraph` 1.3.3, `langchain-core` 1.9.4,
+  `langfuse` 5.3.0, `opentelemetry-api`/`opentelemetry-sdk` 1.46.1,
+  `langchain-openai` 1.8.9, and the `uv_build` backend 0.13.15. Development,
+  documentation and example groups move to their current releases.
+
 ## [2.0.1] - 2026-12-01
 
 ### Fixed

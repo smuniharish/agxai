@@ -8,7 +8,8 @@ and anything passed to `record_artifact`) as it is created. A plugin subclasses
 ```python
 from agxai import XAIRuntime
 
-runtime = XAIRuntime(plugins=(MyArchive(),))
+runtime = XAIRuntime()
+runtime.plugins.add(MyArchive())
 ```
 
 ::: agxai.plugins.base.XAIPlugin

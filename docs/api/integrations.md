@@ -20,7 +20,3 @@ it is not loaded by `import agxai`.
 ## InstrumentedGraph
 
 ::: agxai.integrations.langgraph.graph.InstrumentedGraph
-
-## RunInterrupt
-
-::: agxai.core.contracts.RunInterrupt

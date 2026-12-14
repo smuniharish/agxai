@@ -41,17 +41,19 @@ Links are written to the `ProvenanceStore` and queried with:
 
 | Method | Returns |
 | --- | --- |
-| `store.parents(entity_id, context=...)` | Links whose target is the entity (one step upstream) |
-| `store.children(entity_id, context=...)` | Links whose source is the entity (one step downstream) |
-| `store.lineage(entity_id, context=..., max_depth=100)` | Every upstream link, breadth-first and nearest first. Each entity is visited once, so cycles end. |
+| `store.parents(RecordLookup(entity_id=..., context=...))` | Links whose target is the entity (one step upstream) |
+| `store.children(RecordLookup(entity_id=..., context=...))` | Links whose source is the entity (one step downstream) |
+| `store.lineage(LineageQuery(entity_id=..., context=..., max_depth=100))` | Every upstream link, breadth-first and nearest first. Each entity is visited once, so cycles end. |
 
-All three require `context=`, an `ExecutionContext`. Queries are scoped to that
+Each request carries an `ExecutionContext`. Queries are scoped to that
 context's application, tenant, and run, so links from other tenants or runs are
 never returned.
 
 ```python
 store = runtime.registry.require(ProvenanceStore)
-lineage = await store.lineage(str(decision.id), context=run.execution.context)
+lineage = await store.lineage(
+    LineageQuery(entity_id=str(decision.id), context=run.execution.context)
+)
 ```
 
 Real output of that walk, from the

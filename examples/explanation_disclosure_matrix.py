@@ -28,10 +28,12 @@ from agxai import (
     ExplanationContext,
     ExplanationEngine,
     ExplanationRequest,
+    FinishRunRequest,
     LLMExplanationEngine,
     PolicyAction,
     PolicyDecision,
     PolicyProvider,
+    StartRunRequest,
     StructuredExplanationEngine,
     XAIConfig,
     XAIRuntime,
@@ -41,11 +43,11 @@ RESTRICTED = frozenset({Audience.BUSINESS, Audience.END_USER})
 
 
 class PermissivePolicy(PolicyProvider):
-    async def evaluate(self, context: ExplanationContext, action: PolicyAction) -> PolicyDecision:
+    async def evaluate(self, context: ExplanationContext) -> PolicyDecision:
         return PolicyDecision(
             context=context.execution.context,
             policy_id="permissive",
-            action=action,
+            action=PolicyAction.EXPOSE,
             allowed=True,
             audience=context.audience,
             reason="Full disclosure to every audience.",
@@ -53,12 +55,12 @@ class PermissivePolicy(PolicyProvider):
 
 
 class AudienceScopedPolicy(PolicyProvider):
-    async def evaluate(self, context: ExplanationContext, action: PolicyAction) -> PolicyDecision:
+    async def evaluate(self, context: ExplanationContext) -> PolicyDecision:
         restricted = context.audience in RESTRICTED
         return PolicyDecision(
             context=context.execution.context,
             policy_id="audience-scoped",
-            action=action,
+            action=PolicyAction.EXPOSE,
             allowed=True,
             audience=context.audience,
             denied_fields={"contributing_factors", "supporting_evidence"} if restricted else set(),
@@ -68,53 +70,52 @@ class AudienceScopedPolicy(PolicyProvider):
 
 
 async def record_underwriting_decision(runtime: XAIRuntime):
-    run = await runtime.start_run()
-    bureau = await runtime.record_evidence(
-        EvidenceInput(
-            evidence_type=EvidenceType.TOOL_RESULT,
-            summary="Credit bureau score 612 (subprime band).",
-            content_reference="credit-bureau://reports/9931",
-            confidence=0.95,
-        ),
-        run=run,
-    )
-    rule = await runtime.record_evidence(
-        EvidenceInput(
-            evidence_type=EvidenceType.POLICY,
-            summary="Underwriting policy requires manual review below a 650 score.",
-            content_reference="policy://underwriting/manual-review",
-            confidence=1.0,
-        ),
-        run=run,
-    )
-    decision = await runtime.record_decision(
-        DecisionInput(
-            selected_action="MANUAL_REVIEW",
-            decision_type=DecisionType.ROUTING,
-            candidate_actions=["AUTO_APPROVE", "MANUAL_REVIEW", "AUTO_DECLINE"],
-            evidence_ids=[bureau.id, rule.id],
-            factors=[
-                DecisionFactorInput(
-                    name="credit_score", value=612, weight=0.7, evidence_ids=[bureau.id]
-                ),
-                DecisionFactorInput(
-                    name="review_threshold", value=650, weight=0.3, evidence_ids=[rule.id]
-                ),
-            ],
-        ),
-        run=run,
-    )
-    await runtime.finish_run(run)
+    run = await runtime.start_run(StartRunRequest())
+    with runtime.activate_run(run):
+        bureau = await runtime.record_evidence(
+            EvidenceInput(
+                evidence_type=EvidenceType.TOOL_RESULT,
+                summary="Credit bureau score 612 (subprime band).",
+                content_reference="credit-bureau://reports/9931",
+                confidence=0.95,
+            )
+        )
+        rule = await runtime.record_evidence(
+            EvidenceInput(
+                evidence_type=EvidenceType.POLICY,
+                summary="Underwriting policy requires manual review below a 650 score.",
+                content_reference="policy://underwriting/manual-review",
+                confidence=1.0,
+            )
+        )
+        decision = await runtime.record_decision(
+            DecisionInput(
+                selected_action="MANUAL_REVIEW",
+                decision_type=DecisionType.ROUTING,
+                candidate_actions=["AUTO_APPROVE", "MANUAL_REVIEW", "AUTO_DECLINE"],
+                evidence_ids=[bureau.id, rule.id],
+                factors=[
+                    DecisionFactorInput(
+                        name="credit_score", value=612, weight=0.7, evidence_ids=[bureau.id]
+                    ),
+                    DecisionFactorInput(
+                        name="review_threshold", value=650, weight=0.3, evidence_ids=[rule.id]
+                    ),
+                ],
+            )
+        )
+    await runtime.finish_run(FinishRunRequest(run=run))
     return run, decision
 
 
 async def main() -> None:
     use_llm = bool(os.getenv("OPENAI_API_KEY"))
     runtime = XAIRuntime(
-        config=XAIConfig(llm_explanation_enabled=use_llm, operation_timeout_seconds=60),
-        graph_id="underwriting",
+        XAIConfig(
+            llm_explanation_enabled=use_llm, operation_timeout_seconds=60, graph_id="underwriting"
+        )
     )
-    run, decision = await record_underwriting_decision(runtime)
+    _run, decision = await record_underwriting_decision(runtime)
     engines: dict[str, ExplanationEngine] = {"structured": StructuredExplanationEngine()}
     policies = {"permissive": PermissivePolicy(), "audience-scoped": AudienceScopedPolicy()}
 
@@ -123,15 +124,15 @@ async def main() -> None:
     async with AsyncExitStack() as resources:
         if use_llm:
             model = await resources.enter_async_context(chat_model())
-            engines["llm"] = LLMExplanationEngine(model, enabled=True, timeout=60)
+            engines["llm"] = LLMExplanationEngine(model=model, enabled=True, timeout=60)
         for audience in Audience:
             for policy_name, policy in policies.items():
                 for engine_name, engine in engines.items():
-                    runtime.register(PolicyProvider, policy)
-                    runtime.register(ExplanationEngine, engine)
+                    runtime.register(policy)
+                    runtime.register(engine)
                     started = time.perf_counter()
                     explanation = await runtime.explain_decision(
-                        ExplanationRequest(decision_id=decision.id, audience=audience), run=run
+                        ExplanationRequest(decision_id=decision.id, audience=audience)
                     )
                     elapsed = time.perf_counter() - started
                     withheld = policy_name == "audience-scoped" and audience in RESTRICTED

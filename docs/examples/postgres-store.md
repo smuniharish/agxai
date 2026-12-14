@@ -70,8 +70,10 @@ async def write(self, item: StoredItem) -> None:
 store = PostgresProvenanceStore(os.environ["XAI_POSTGRES_DSN"])
 await store.open()  # opens the pool, creates the table and indexes if needed
 
-runtime = XAIRuntime(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
-runtime.register(ProvenanceStore, store)
+runtime = XAIRuntime(
+    XAIConfig(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
+)
+runtime.register(store)
 graph = runtime.instrument(builder.compile())
 try:
     await graph.ainvoke({"transaction_id": "txn-8841"})

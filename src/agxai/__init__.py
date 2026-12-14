@@ -33,6 +33,7 @@ from .core import (
     HumanInteractionInput,
     HumanInteractionType,
     InterruptEvent,
+    LineageQuery,
     MemoryInput,
     MemoryOperation,
     NodeExecution,
@@ -44,12 +45,14 @@ from .core import (
     ProvenanceInput,
     ProvenanceLink,
     ProvenanceStore,
+    RecordLookup,
     RetrievalInput,
     RetrievedDocument,
     RetrievedDocumentInput,
     RunInterrupt,
     SourceReference,
     SourceReferenceInput,
+    StartRunRequest,
     StateDeltaInput,
     StateTransition,
     ToolExecution,
@@ -64,8 +67,15 @@ from .observability import (
     OpenTelemetryObservability,
 )
 from .plugins import PluginManager, SemanticArtifact, XAIPlugin
-from .policy import DefaultCapturePolicy, DefaultPolicyProvider
-from .runtime import RUN_ID_METADATA_KEY, Registry, Run, XAIInstrumentationError, XAIRuntime
+from .policy import DefaultCapturePolicy, DefaultPolicyProvider, Redactor
+from .runtime import (
+    RUN_ID_METADATA_KEY,
+    FinishRunRequest,
+    Registry,
+    Run,
+    XAIInstrumentationError,
+    XAIRuntime,
+)
 from .storage import InMemoryProvenanceStore, StoreFilter
 
 try:
@@ -104,6 +114,7 @@ __all__ = [
     "ExplanationEngine",
     "ExplanationRequest",
     "FailureMode",
+    "FinishRunRequest",
     "FrameworkInstrumentor",
     "HumanInteraction",
     "HumanInteractionInput",
@@ -113,6 +124,7 @@ __all__ = [
     "InterruptEvent",
     "LLMExplanationEngine",
     "LangfuseObservability",
+    "LineageQuery",
     "MemoryInput",
     "MemoryOperation",
     "NoOpObservability",
@@ -127,6 +139,8 @@ __all__ = [
     "ProvenanceInput",
     "ProvenanceLink",
     "ProvenanceStore",
+    "RecordLookup",
+    "Redactor",
     "Registry",
     "RetrievalInput",
     "RetrievedDocument",
@@ -137,6 +151,7 @@ __all__ = [
     "SemanticArtifact",
     "SourceReference",
     "SourceReferenceInput",
+    "StartRunRequest",
     "StateDeltaInput",
     "StateTransition",
     "StoreFilter",

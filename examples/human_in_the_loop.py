@@ -26,6 +26,7 @@ from agxai import (
     HumanInteractionType,
     ProvenanceStore,
     StoreFilter,
+    XAIConfig,
     XAIRuntime,
 )
 
@@ -70,7 +71,7 @@ async def main() -> None:
     builder.add_edge(START, "human_review")
     builder.add_edge("human_review", END)
 
-    runtime = XAIRuntime(graph_id="wire-transfer")
+    runtime = XAIRuntime(XAIConfig(graph_id="wire-transfer"))
     graph = runtime.instrument(builder.compile(checkpointer=InMemorySaver()))
     thread = {"configurable": {"thread_id": "wire-42"}}
 
@@ -83,20 +84,20 @@ async def main() -> None:
     paused_run, resumed_run = runs
 
     # Recorded after the run finished, and still added to the stored record.
-    await runtime.record_human_interaction(
-        HumanInteractionInput(
-            interaction_type=HumanInteractionType.APPROVAL, actor_reference="reviewer:ana"
-        ),
-        run=resumed_run,
-    )
+    with runtime.activate_run(resumed_run):
+        await runtime.record_human_interaction(
+            HumanInteractionInput(
+                interaction_type=HumanInteractionType.APPROVAL, actor_reference="reviewer:ana"
+            )
+        )
 
     show("Paused run", describe(paused_run.execution))
     show("Resumed run", describe(resumed_run.execution))
 
     store = runtime.registry.require(ProvenanceStore)
     query = StoreFilter(
-        application_id=runtime.application_id,
-        tenant_id=runtime.tenant_id,
+        application_id=runtime.config.application_id,
+        tenant_id=runtime.config.tenant_id,
         run_id=resumed_run.run_id,
         item_type=Execution,
     )

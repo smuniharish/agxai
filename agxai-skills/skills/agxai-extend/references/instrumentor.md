@@ -11,9 +11,10 @@ and `agxai.integrations`. It needs no framework package.
 - `__init__(runtime)` stores `self.runtime`.
 - `instrument(target) -> Instrumented` is the only abstract method. Return an
   object called exactly like the target.
-- `capture(config=None)` (async) and `capture_sync(config=None)` (sync) are
+- `capture(request)` (async) and `capture_sync(request)` (sync), each taking a
+  `StartRunRequest`, are
   context managers. Each starts a run and activates it, so `record_*` calls
-  without `run=` find it. It finishes the run as completed, failed, or
+  find it as the current run. It finishes the run as completed, failed, or
   cancelled, and re-raises the exception. Inside an active run of the same
   runtime it yields that run instead, so nested calls join the outer run.
 - `config` is a mapping with optional `metadata` and `configurable` sections.
@@ -51,8 +52,8 @@ Use only callbacks documented for the framework version you test against. If
 it has none, record at the boundary only, and let application code call
 `record_evidence` and `record_decision`.
 
-Callbacks that run in another thread lose the active run. Pass `run=` from
-the `capture` block, or run them with `contextvars.copy_context().run(...)`.
+Callbacks that run in another thread lose the active run. Activate the run from
+the `capture` block with `runtime.activate_run(run)`, or run them with `contextvars.copy_context().run(...)`.
 Synchronous callbacks call coroutines through `self.runtime.run_sync(...)`.
 
 ## Shipping it

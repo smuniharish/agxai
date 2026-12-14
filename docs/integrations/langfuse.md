@@ -11,7 +11,7 @@ pip install "agxai[langfuse]"
 ```python
 from agxai import LangfuseObservability, ObservabilityProvider
 
-runtime.register(ObservabilityProvider, LangfuseObservability())
+runtime.register(LangfuseObservability())
 ```
 
 Without a `client`, the adapter uses `langfuse.get_client()`, which reads

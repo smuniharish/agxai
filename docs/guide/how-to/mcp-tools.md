@@ -23,14 +23,17 @@ client = MultiServerMCPClient(
 )
 tools = await client.get_tools()
 
-runtime = XAIRuntime(graph_id="mcp-browser-agent")
+runtime = XAIRuntime(XAIConfig(graph_id="mcp-browser-agent"))
 agent = runtime.instrument(create_agent(model, tools))
 
 with runtime.collect_runs() as runs:
     result = await agent.ainvoke(
         {
             "messages": [
-                {"role": "user", "content": "Open https://example.com and report the page title."}
+                {
+                    "role": "user",
+                    "content": "Open https://example.com and report the page title.",
+                }
             ]
         }
     )

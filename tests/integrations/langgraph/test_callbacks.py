@@ -10,7 +10,7 @@ from langgraph.errors import GraphInterrupt
 from langgraph.types import Command, Interrupt
 from pydantic import BaseModel
 
-from agxai import XAIConfig, XAIRuntime
+from agxai import StartRunRequest, XAIConfig, XAIRuntime
 from agxai.integrations.langgraph.callbacks import (
     _AsyncXAICallbackHandler,
     _parent_node,
@@ -90,7 +90,7 @@ def test_retrieved_documents_are_described_by_reference() -> None:
 
 async def test_only_langgraph_node_runs_are_tracked() -> None:
     runtime = XAIRuntime()
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     handler = _AsyncXAICallbackHandler(runtime, run)
     node_metadata = {"langgraph_node": "node", "langgraph_step": 1}
     hidden, unnamed, other, real = uuid4(), uuid4(), uuid4(), uuid4()
@@ -116,7 +116,7 @@ async def test_only_langgraph_node_runs_are_tracked() -> None:
 
 def test_sync_handler_records_and_propagates_in_fail_closed_mode() -> None:
     open_runtime = XAIRuntime()
-    run = open_runtime.run_sync(open_runtime.start_run())
+    run = open_runtime.run_sync(open_runtime.start_run(StartRunRequest()))
     handler = _XAICallbackHandler(open_runtime, run)
     tool_run, retriever_run, node_run = uuid4(), uuid4(), uuid4()
 
@@ -146,7 +146,7 @@ def test_sync_handler_records_and_propagates_in_fail_closed_mode() -> None:
 
 async def test_async_handler_records_tools_without_a_call_id() -> None:
     runtime = XAIRuntime()
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     handler = _AsyncXAICallbackHandler(runtime, run)
     tool_run = uuid4()
 
@@ -161,7 +161,7 @@ async def test_async_handler_records_tools_without_a_call_id() -> None:
 @pytest.mark.parametrize("handler_type", [_XAICallbackHandler, _AsyncXAICallbackHandler])
 def test_handlers_follow_the_runtime_failure_mode(handler_type) -> None:
     runtime = XAIRuntime(config=XAIConfig(failure_mode="fail_closed"))
-    run = runtime.run_sync(runtime.start_run())
+    run = runtime.run_sync(runtime.start_run(StartRunRequest()))
 
     assert handler_type(runtime, run).raise_error
     assert not handler_type(XAIRuntime(), run).raise_error
@@ -175,7 +175,9 @@ def test_interrupts_are_collected_once_per_id_in_first_seen_order(
     batches: list[list[str]],
 ) -> None:
     runtime = XAIRuntime()
-    capture = _XAICallbackHandler(runtime, runtime.run_sync(runtime.start_run())).capture
+    capture = _XAICallbackHandler(
+        runtime, runtime.run_sync(runtime.start_run(StartRunRequest()))
+    ).capture
 
     for batch in batches:
         interrupts = [

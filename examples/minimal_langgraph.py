@@ -10,7 +10,7 @@ from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from agxai import XAIRuntime
+from agxai import XAIConfig, XAIRuntime
 
 
 class State(TypedDict, total=False):
@@ -28,7 +28,7 @@ async def main() -> None:
     builder.add_edge(START, "answer")
     builder.add_edge("answer", END)
 
-    runtime = XAIRuntime(graph_id="minimal")
+    runtime = XAIRuntime(XAIConfig(graph_id="minimal"))
     graph = runtime.instrument(builder.compile())
 
     with runtime.collect_runs() as runs:

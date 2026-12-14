@@ -96,7 +96,7 @@ with runtime.collect_runs() as runs:
     await graph.ainvoke(payload)
 (run,) = runs
 explanation = await runtime.explain_decision(
-    ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.AUDITOR), run=run
+    ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.AUDITOR)
 )
 ```
 

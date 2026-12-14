@@ -116,19 +116,21 @@ from agxai import (
     EvidenceInput,
     EvidenceType,
     ExplanationRequest,
+    PolicyAction,
     PolicyDecision,
     PolicyProvider,
+    XAIConfig,
     XAIRuntime,
 )
 
 
 class HideScoresFromCustomers(PolicyProvider):
-    async def evaluate(self, context, action):
+    async def evaluate(self, context):
         hidden = {"contributing_factors", "supporting_evidence"}
         return PolicyDecision(
             context=context.execution.context,
             policy_id="hide-scores",
-            action=action,
+            action=PolicyAction.EXPOSE,
             allowed=True,
             audience=context.audience,
             denied_fields=hidden if context.audience == Audience.END_USER else set(),
@@ -136,8 +138,8 @@ class HideScoresFromCustomers(PolicyProvider):
         )
 
 
-runtime = XAIRuntime(application_id="payments")
-runtime.register(PolicyProvider, HideScoresFromCustomers())
+runtime = XAIRuntime(XAIConfig(application_id="payments"))
+runtime.register(HideScoresFromCustomers())
 
 
 class Payment(TypedDict, total=False):
@@ -170,7 +172,7 @@ async def main() -> None:
     (run,) = runs
     for audience in (Audience.AUDITOR, Audience.END_USER):
         explanation = await runtime.explain_decision(
-            ExplanationRequest(decision_id=run.decisions[0].id, audience=audience), run=run
+            ExplanationRequest(decision_id=run.decisions[0].id, audience=audience)
         )
         print(f"[{audience}]", *explanation.reasons, *explanation.disclosure, sep="\n  ")
 
@@ -198,16 +200,16 @@ builds a two-node version step by step.
 ### Your own framework
 
 The core has no framework dependency. Wrap your agent's entry point in
-`capture()` and record evidence and decisions as above:
+`capture(StartRunRequest())` and record evidence and decisions as above:
 
 ```python
-from agxai import FrameworkInstrumentor
+from agxai import FrameworkInstrumentor, StartRunRequest
 
 
 class AgentInstrumentor(FrameworkInstrumentor[Agent, Agent]):
     def instrument(self, target: Agent) -> Agent:
         async def call(amount: float) -> str:
-            async with self.capture():
+            async with self.capture(StartRunRequest()):
                 return await target(amount)
 
         return call
@@ -230,29 +232,29 @@ from agxai import ProvenanceStore
 
 class MyStore(ProvenanceStore):
     async def write(self, item): ...
-    async def get(self, entity_id, *, context): ...
+    async def get(self, lookup): ...
     def query(self, query): ...
-    async def children(self, entity_id, *, context): ...
-    async def parents(self, entity_id, *, context): ...
+    async def children(self, lookup): ...
+    async def parents(self, lookup): ...
     async def delete_run(self, context): ...
 
 
-runtime.register(ProvenanceStore, MyStore())
+runtime.register(MyStore())
 ```
 
 See the [PostgreSQL store example](https://agxai.readthedocs.io/en/latest/examples/postgres-store/).
 
 ## Benchmarks
 
-A five-node LangGraph graph, 500 runs per scenario, with the default in-memory
-store:
+A five-node LangGraph graph, 50 runs per scenario, with the default in-memory
+store and `tracemalloc` running:
 
 | Scenario              | p50 ms | p95 ms | Added at p50 |
 | --------------------- | -----: | -----: | -----------: |
-| Without agxai         |   6.68 |   7.81 |              |
-| agxai, no provider    |   7.99 |   9.62 |      +1.3 ms |
-| agxai + OpenTelemetry |  11.02 |  14.93 |      +4.3 ms |
-| agxai + Langfuse      |  20.57 |  29.16 |     +13.9 ms |
+| Without agxai         |  11.60 |  12.65 |              |
+| agxai, no provider    | 103.26 | 113.11 |     +91.7 ms |
+| agxai + OpenTelemetry | 127.41 | 140.17 |    +115.8 ms |
+| agxai + Langfuse      | 136.10 | 160.57 |    +124.5 ms |
 
 Measured on one machine; see
 [Benchmarks](https://agxai.readthedocs.io/en/latest/benchmarks/) for the method,

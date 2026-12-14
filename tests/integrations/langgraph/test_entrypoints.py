@@ -268,6 +268,9 @@ async def test_closing_atransform_early_records_a_cancelled_run() -> None:
 
 
 @pytest.mark.filterwarnings("ignore:The v3 streaming protocol:DeprecationWarning")
+@pytest.mark.filterwarnings(
+    'ignore:`a?stream_events\\(version="v3"\\)` is deprecated:DeprecationWarning'
+)
 async def test_v3_streaming_reaches_the_graph_unrecorded_under_fail_open() -> None:
     runtime = XAIRuntime()
     graph = runtime.instrument(linear_graph(("inc", increment)))
@@ -331,6 +334,9 @@ def test_unrecordable_calls_raise_without_running_the_graph(
 
 
 @pytest.mark.filterwarnings("ignore:The v3 streaming protocol:DeprecationWarning")
+@pytest.mark.filterwarnings(
+    'ignore:`a?stream_events\\(version="v3"\\)` is deprecated:DeprecationWarning'
+)
 async def test_nested_unrecordable_and_transform_calls_pass_through() -> None:
     runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
     inner = runtime.instrument(linear_graph(("inc", increment)))

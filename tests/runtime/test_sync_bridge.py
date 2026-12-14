@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from agxai import XAIRuntime
+from agxai import StartRunRequest, XAIRuntime
 from agxai.runtime import runtime as runtime_module
 
 marker: contextvars.ContextVar[str] = contextvars.ContextVar("marker", default="unset")
@@ -105,7 +105,7 @@ def test_thread_loops_are_closed_when_released() -> None:
 
 def test_exit_tolerates_tokens_from_another_context() -> None:
     runtime = XAIRuntime()
-    run = runtime.run_sync(runtime.start_run())
+    run = runtime.run_sync(runtime.start_run(StartRunRequest()))
     tokens = contextvars.copy_context().run(runtime._enter, run)
 
     runtime._exit(tokens)

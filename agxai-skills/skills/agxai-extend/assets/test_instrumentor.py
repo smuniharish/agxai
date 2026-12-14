@@ -15,7 +15,14 @@ from time import perf_counter
 import pytest
 from instrumentor_template import AgentInstrumentor, InstrumentedAgent
 
-from agxai import DecisionInput, ExecutionStatus, ToolStatus, XAIRuntime
+from agxai import (
+    DecisionInput,
+    ExecutionStatus,
+    StartRunRequest,
+    ToolStatus,
+    XAIConfig,
+    XAIRuntime,
+)
 
 
 class ScriptedAgent:
@@ -42,7 +49,7 @@ class ScriptedAgent:
 
 
 def build(*, fail: bool = False) -> tuple[XAIRuntime, InstrumentedAgent]:
-    runtime = XAIRuntime(application_id="extend-test", graph_id="scripted-agent")
+    runtime = XAIRuntime(XAIConfig(application_id="extend-test", graph_id="scripted-agent"))
     instrumentor = AgentInstrumentor(runtime)
     return runtime, instrumentor.instrument(ScriptedAgent(instrumentor, fail=fail))
 
@@ -91,7 +98,7 @@ def test_a_nested_call_joins_the_outer_run() -> None:
         runtime, agent = build()
         instrumentor = AgentInstrumentor(runtime)
         with runtime.collect_runs() as runs:
-            async with instrumentor.capture():
+            async with instrumentor.capture(StartRunRequest()):
                 await agent.arun("first")
                 await agent.arun("second")
         assert len(runs) == 1

@@ -7,7 +7,7 @@ to an auditor. It takes about five minutes and needs no external services.
 ## Requirements
 
 - Python 3.12 or newer
-- LangGraph 1.x, 1.2.24 or newer, and LangChain Core 1.x, 1.8.5 or newer,
+- LangGraph 1.x, 1.3.3 or newer, and LangChain Core 1.x, 1.9.4 or newer,
   installed automatically by the `langgraph` extra
 
 ## Install
@@ -34,9 +34,11 @@ works with zero configuration: records go to an in-memory store, and
 explanations are built deterministically without a model.
 
 ```python
-from agxai import XAIRuntime
+from agxai import XAIConfig, XAIRuntime
 
-runtime = XAIRuntime(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
+runtime = XAIRuntime(
+    XAIConfig(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
+)
 ```
 
 The three identifiers are stamped on every record, so runs from different
@@ -125,8 +127,7 @@ async def main() -> None:
     print([f"{node.node_id}: {node.status}" for node in run.execution.nodes])
 
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=run.decisions[0].id, audience=Audience.AUDITOR),
-        run=run,
+        ExplanationRequest(decision_id=run.decisions[0].id, audience=Audience.AUDITOR)
     )
     print(explanation.summary)
     print(explanation.reasons)

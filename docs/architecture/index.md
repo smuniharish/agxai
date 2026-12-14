@@ -21,8 +21,8 @@ export, attribute, filter, and explain them.
 ## Recording and explaining a run
 
 The bundled `langgraph` extra provides graph instrumentation. Custom frameworks
-use the runtime lifecycle via `FrameworkInstrumentor.capture()` or
-`capture_sync()`; see [Custom frameworks](../integrations/custom-frameworks.md).
+use the runtime lifecycle via `FrameworkInstrumentor.capture(request)` or
+`capture_sync(request)`; see [Custom frameworks](../integrations/custom-frameworks.md).
 
 An instrumented call records supported execution observations while
 application code can add evidence and decisions. The store receives

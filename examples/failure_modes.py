@@ -18,7 +18,6 @@ from langgraph.graph import END, START, StateGraph
 from agxai import (
     FailureMode,
     InMemoryProvenanceStore,
-    ProvenanceStore,
     XAIConfig,
     XAIInstrumentationError,
     XAIRuntime,
@@ -45,8 +44,8 @@ def build_graph():
 
 
 async def run_with(mode: FailureMode) -> None:
-    runtime = XAIRuntime(config=XAIConfig(failure_mode=mode), graph_id="failure-modes")
-    runtime.register(ProvenanceStore, UnavailableStore())
+    runtime = XAIRuntime(XAIConfig(failure_mode=mode, graph_id="failure-modes"))
+    runtime.register(UnavailableStore())
     print(f"\n--- failure_mode={mode.value} ---")
     try:
         result = await runtime.instrument(build_graph()).ainvoke({"value": 1})

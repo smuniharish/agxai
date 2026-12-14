@@ -43,7 +43,6 @@ class PluginManager:
 
     def __init__(
         self,
-        plugins: Iterable[XAIPlugin] = (),
         *,
         _prepare: Callable[[SemanticArtifact], SemanticArtifact] | None = None,
         _admit: Callable[[], None] | None = None,
@@ -57,8 +56,6 @@ class PluginManager:
         self._active = 0
         self._drained: Future[None] | None = None
         self._close_result: Future[None] | None = None
-        for plugin in plugins:
-            self.add(plugin)
 
     @property
     def plugins(self) -> tuple[XAIPlugin, ...]:

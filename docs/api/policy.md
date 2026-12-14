@@ -19,6 +19,10 @@ assert sanitize_value({"Authorization": "Bearer abc"}) == {"Authorization": REDA
 
 ## Redaction
 
+::: agxai.policy.defaults.Redactor
+
+::: agxai.policy.defaults.sanitize_model
+
 ::: agxai.policy.defaults.sanitize_value
 
 ::: agxai.policy.defaults.sanitize_mapping

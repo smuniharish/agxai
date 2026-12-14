@@ -9,7 +9,7 @@ Engines that render an `Explanation` from a policy-filtered
 from agxai import ExplanationEngine, LLMExplanationEngine, XAIConfig, XAIRuntime
 
 runtime = XAIRuntime(XAIConfig(llm_explanation_enabled=True))
-runtime.register(ExplanationEngine, LLMExplanationEngine(chat_model, enabled=True))
+runtime.register(LLMExplanationEngine(model=chat_model, enabled=True))
 ```
 
 ::: agxai.explanation.engines.StructuredExplanationEngine

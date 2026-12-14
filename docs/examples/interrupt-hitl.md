@@ -16,7 +16,10 @@ uv run python examples/human_in_the_loop.py
 ```python
 def human_review(state: WireTransfer) -> WireTransfer:
     approved = interrupt(
-        {"question": f"Approve a ${state['amount']:,.0f} wire transfer?", "amount": state["amount"]}
+        {
+            "question": f"Approve a ${state['amount']:,.0f} wire transfer?",
+            "amount": state["amount"],
+        }
     )
     return {"approved": bool(approved)}
 ```
@@ -26,7 +29,7 @@ the reviewer's answer, and then records the reviewer's approval on the resumed
 run. No code links runs or checkpoints:
 
 ```python
-runtime = XAIRuntime(graph_id="wire-transfer")
+runtime = XAIRuntime(XAIConfig(graph_id="wire-transfer"))
 graph = runtime.instrument(builder.compile(checkpointer=InMemorySaver()))
 thread = {"configurable": {"thread_id": "wire-42"}}
 
@@ -39,12 +42,13 @@ with runtime.collect_runs() as runs:
 paused_run, resumed_run = runs
 
 # Recorded after the run finished, and still added to the stored record.
-await runtime.record_human_interaction(
-    HumanInteractionInput(
-        interaction_type=HumanInteractionType.APPROVAL, actor_reference="reviewer:ana"
-    ),
-    run=resumed_run,
-)
+with runtime.activate_run(resumed_run):
+    await runtime.record_human_interaction(
+        HumanInteractionInput(
+            interaction_type=HumanInteractionType.APPROVAL,
+            actor_reference="reviewer:ana",
+        )
+    )
 ```
 
 The script prints a summary of each run, where `payload` is the interaction's

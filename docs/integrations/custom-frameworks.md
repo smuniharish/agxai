@@ -20,7 +20,7 @@ sync/async contract. For an async callable:
 ```python
 from collections.abc import Awaitable, Callable
 
-from agxai import FrameworkInstrumentor
+from agxai import FrameworkInstrumentor, StartRunRequest
 
 type Agent = Callable[[float], Awaitable[str]]
 
@@ -28,7 +28,7 @@ type Agent = Callable[[float], Awaitable[str]]
 class AgentInstrumentor(FrameworkInstrumentor[Agent, Agent]):
     def instrument(self, target: Agent) -> Agent:
         async def call(amount: float) -> str:
-            async with self.capture():
+            async with self.capture(StartRunRequest()):
                 return await target(amount)
 
         return call
@@ -36,7 +36,9 @@ class AgentInstrumentor(FrameworkInstrumentor[Agent, Agent]):
 
 Construct your adapter with a runtime, then call
 `AgentInstrumentor(runtime).instrument(agent)`. For a synchronous callable, use
-`with self.capture_sync():` instead. For streaming APIs, keep the capture
+`with self.capture_sync(StartRunRequest()):` instead. Pass a
+`StartRunRequest` with a context from `runtime.context_from_config(...)` to
+set the tenant, thread, or trace of the run. For streaming APIs, keep the capture
 context open for the entire iteration, including early closure; do not close
 the run when merely returning an iterator.
 
@@ -75,13 +77,13 @@ test against their supported versions. The framework-free example does not
 rely on unverified SDK signatures.
 
 If a framework executes callbacks in another thread or process, propagate
-the run explicitly with `run=`; Python context variables do not automatically
+the run explicitly with `with runtime.activate_run(run):`; Python context variables do not automatically
 cross every framework boundary. The `graph_id` field is retained as a stable
 identifier for the workflow, crew, or agent being explained.
 
 For explicit lifecycle management, use `start_run`, `activate_run`, and
-`finish_run`. `finish_run(interrupts=...)` takes a sequence of
-`agxai.RunInterrupt(id, value)`; convert your framework's interrupt objects to
+`finish_run`. `FinishRunRequest(interrupts=...)` takes a sequence of
+`agxai.RunInterrupt(id=..., value=...)`; convert your framework's interrupt objects to
 it, so no LangGraph type is required. Adapters implementing resumable calls must
 also map their framework's pause/resume and checkpoint semantics, not infer them
 from output.

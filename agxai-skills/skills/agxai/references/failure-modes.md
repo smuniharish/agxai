@@ -25,19 +25,22 @@ For code that does not run through an instrumented graph, manage the run
 yourself and pass it to every call:
 
 ```python
-run = await runtime.start_run({"metadata": {"trace_id": "job-42"}})
+run = await runtime.start_run(
+    StartRunRequest(context=runtime.context_from_config({"metadata": {"trace_id": "job-42"}}))
+)
 try:
-    evidence = await runtime.record_evidence(
-        EvidenceInput(evidence_type="rule", summary="Limit exceeded."), run=run
-    )
-    decision = await runtime.record_decision(
-        DecisionInput(selected_action="REJECT", evidence_ids=[evidence.id]), run=run
-    )
+    with runtime.activate_run(run):
+        evidence = await runtime.record_evidence(
+            EvidenceInput(evidence_type="rule", summary="Limit exceeded.")
+        )
+        decision = await runtime.record_decision(
+            DecisionInput(selected_action="REJECT", evidence_ids=[evidence.id])
+        )
 except BaseException as error:
-    await runtime.finish_run(run, error)
+    await runtime.finish_run(FinishRunRequest(run=run, error=error))
     raise
-await runtime.finish_run(run)
-explanation = await runtime.explain_decision(ExplanationRequest(decision_id=decision.id), run=run)
+await runtime.finish_run(FinishRunRequest(run=run))
+explanation = await runtime.explain_decision(ExplanationRequest(decision_id=decision.id))
 ```
 
 Never combine a manual run with an instrumented call for the same work.

@@ -10,12 +10,12 @@ runtime change.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
 
+    from .inputs import LineageQuery, RecordLookup
     from .models import (
         AttributionResult,
         CanonicalEvent,
@@ -23,23 +23,9 @@ if TYPE_CHECKING:
         ExecutionContext,
         Explanation,
         ExplanationContext,
-        PolicyAction,
         PolicyDecision,
         ProvenanceLink,
     )
-
-
-@dataclass(frozen=True, slots=True)
-class RunInterrupt:
-    """A pause in a run, passed to `XAIRuntime.finish_run`.
-
-    Framework instrumentors convert their framework's interrupt objects to this
-    type. ``id`` is the framework's stable interrupt reference; ``value`` is the
-    interrupt payload, sanitized before it is recorded.
-    """
-
-    id: str
-    value: Any = None
 
 
 class StoreQuery:
@@ -76,13 +62,12 @@ class ProvenanceStore(ABC):
         ...
 
     @abstractmethod
-    async def get(
-        self, entity_id: str, *, context: ExecutionContext
-    ) -> Execution | ProvenanceLink | CanonicalEvent | None:
-        """Return the record whose ``id`` is ``entity_id`` in the context's run, or ``None``.
+    async def get(self, lookup: RecordLookup) -> Execution | ProvenanceLink | CanonicalEvent | None:
+        """Return the record whose ``id`` is ``lookup.entity_id`` in the lookup's run, or ``None``.
 
-        Only the application, tenant, and run of ``context`` are searched, so a
-        caller cannot read another tenant's record by guessing its ID.
+        Only the application, tenant, and run of ``lookup.context`` are
+        searched, so a caller cannot read another tenant's record by guessing
+        its ID.
 
         Raises:
             LookupError: If records of more than one type in the run share the ID.
@@ -97,17 +82,13 @@ class ProvenanceStore(ABC):
         ...
 
     @abstractmethod
-    async def parents(
-        self, entity_id: str, *, context: ExecutionContext
-    ) -> Sequence[ProvenanceLink]:
-        """Return the links that point *into* ``entity_id`` (its direct sources) in one run."""
+    async def parents(self, lookup: RecordLookup) -> Sequence[ProvenanceLink]:
+        """Return the links that point *into* the record (its direct sources) in its run."""
         ...
 
     @abstractmethod
-    async def children(
-        self, entity_id: str, *, context: ExecutionContext
-    ) -> Sequence[ProvenanceLink]:
-        """Return the links that point *out of* ``entity_id`` (what it produced) in one run."""
+    async def children(self, lookup: RecordLookup) -> Sequence[ProvenanceLink]:
+        """Return the links that point *out of* the record (what it produced) in its run."""
         ...
 
     @abstractmethod
@@ -121,30 +102,21 @@ class ProvenanceStore(ABC):
         """
         ...
 
-    async def lineage(
-        self,
-        entity_id: str,
-        *,
-        context: ExecutionContext,
-        max_depth: int = 100,
-    ) -> Sequence[ProvenanceLink]:
-        """Return every upstream link of ``entity_id``, breadth-first and nearest first.
+    async def lineage(self, query: LineageQuery) -> Sequence[ProvenanceLink]:
+        """Return every upstream link of the record, breadth-first and nearest first.
 
-        Every link is returned exactly once and cycles terminate. Override it
-        only to use a faster native query, such as a recursive SQL query.
-
-        Raises:
-            ValueError: If ``max_depth`` is less than 1.
+        At most ``query.max_depth`` hops are followed. Every link is returned
+        exactly once and cycles terminate. Override it only to use a faster
+        native query, such as a recursive SQL query.
         """
-        if max_depth < 1:
-            raise ValueError("max_depth must be positive")
         result: list[ProvenanceLink] = []
-        visited = {entity_id}
-        frontier = [entity_id]
-        for _ in range(max_depth):
+        visited = {query.entity_id}
+        frontier = [query.entity_id]
+        for _ in range(query.max_depth):
             next_frontier: list[str] = []
             for current in frontier:
-                for link in await self.parents(current, context=context):
+                lookup = query.model_copy(update={"entity_id": current})
+                for link in await self.parents(lookup):
                     result.append(link)
                     source = str(link.source_id)
                     if source not in visited:
@@ -216,8 +188,8 @@ class PolicyProvider(ABC):
     """
 
     @abstractmethod
-    async def evaluate(self, context: ExplanationContext, action: PolicyAction) -> PolicyDecision:
-        """Return the policy decision for ``action`` and ``context.audience``."""
+    async def evaluate(self, context: ExplanationContext) -> PolicyDecision:
+        """Return the ``EXPOSE`` policy decision for ``context.audience``."""
 
 
 class CapturePolicy(ABC):

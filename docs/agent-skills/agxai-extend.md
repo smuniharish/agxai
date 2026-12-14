@@ -43,7 +43,7 @@ export to a tracing backend, it hands over to the [agxai skill](agxai.md).
     2. Point `assets/test_store_contract.py` at a fresh, disposable database.
     3. Run the contract, or `scripts/check_store.py`. Fix the first broken
        promise and rerun until every promise holds.
-    4. Register the store with `runtime.register(ProvenanceStore, store)` and
+    4. Register the store with `runtime.register(store)` and
        run one real call.
 
 Before finishing, the agent checks that:

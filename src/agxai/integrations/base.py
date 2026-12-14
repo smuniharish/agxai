@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager, contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Generator, Mapping
+    from collections.abc import AsyncGenerator, Generator
 
+    from agxai.core.inputs import StartRunRequest
     from agxai.runtime import Run, XAIRuntime
+
+_CANCELLATIONS = (asyncio.CancelledError, GeneratorExit, KeyboardInterrupt)
 
 
 class FrameworkInstrumentor[Target, Instrumented](ABC):
@@ -33,47 +36,47 @@ class FrameworkInstrumentor[Target, Instrumented](ABC):
         ...
 
     @asynccontextmanager
-    async def capture(self, config: Mapping[str, Any] | None = None) -> AsyncGenerator[Run, None]:
+    async def capture(self, request: StartRunRequest) -> AsyncGenerator[Run, None]:
         """Capture an async call, reusing an existing run for nested calls."""
+        from agxai.runtime import FinishRunRequest
+
         if (active := self.runtime.current_run) is not None:
             yield active
             return
-        run = await self.runtime.start_run(config)
+        run = await self.runtime.start_run(request)
         with self.runtime.activate_run(run):
             try:
                 yield run
             except BaseException as error:
                 await self.runtime.finish_run(
-                    run,
-                    error,
-                    cancelled=isinstance(
-                        error, (asyncio.CancelledError, GeneratorExit, KeyboardInterrupt)
-                    ),
+                    FinishRunRequest(
+                        run=run, error=error, cancelled=isinstance(error, _CANCELLATIONS)
+                    )
                 )
                 raise
             else:
-                await self.runtime.finish_run(run)
+                await self.runtime.finish_run(FinishRunRequest(run=run))
 
     @contextmanager
-    def capture_sync(self, config: Mapping[str, Any] | None = None) -> Generator[Run, None, None]:
+    def capture_sync(self, request: StartRunRequest) -> Generator[Run, None, None]:
         """Capture a synchronous call, including calls made inside an event loop."""
+        from agxai.runtime import FinishRunRequest
+
         if (active := self.runtime.current_run) is not None:
             yield active
             return
-        run = self.runtime.run_sync(self.runtime.start_run(config))
+        run = self.runtime.run_sync(self.runtime.start_run(request))
         with self.runtime.activate_run(run):
             try:
                 yield run
             except BaseException as error:
                 self.runtime.run_sync(
                     self.runtime.finish_run(
-                        run,
-                        error,
-                        cancelled=isinstance(
-                            error, (asyncio.CancelledError, GeneratorExit, KeyboardInterrupt)
-                        ),
+                        FinishRunRequest(
+                            run=run, error=error, cancelled=isinstance(error, _CANCELLATIONS)
+                        )
                     )
                 )
                 raise
             else:
-                self.runtime.run_sync(self.runtime.finish_run(run))
+                self.runtime.run_sync(self.runtime.finish_run(FinishRunRequest(run=run)))

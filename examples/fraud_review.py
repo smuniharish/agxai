@@ -26,15 +26,19 @@ from agxai import (
     EvidenceType,
     ExplanationContext,
     ExplanationRequest,
+    LineageQuery,
     PolicyAction,
     PolicyDecision,
     PolicyProvider,
     ProvenanceInput,
     ProvenanceStore,
+    XAIConfig,
     XAIRuntime,
 )
 
-runtime = XAIRuntime(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
+runtime = XAIRuntime(
+    XAIConfig(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
+)
 
 
 class Review(TypedDict, total=False):
@@ -110,12 +114,12 @@ async def route(state: Review) -> Review:
 class CustomerSafePolicy(PolicyProvider):
     """End users see the outcome and reasons; other audiences see everything."""
 
-    async def evaluate(self, context: ExplanationContext, action: PolicyAction) -> PolicyDecision:
+    async def evaluate(self, context: ExplanationContext) -> PolicyDecision:
         end_user = context.audience == Audience.END_USER
         return PolicyDecision(
             context=context.execution.context,
             policy_id="customer-safe",
-            action=action,
+            action=PolicyAction.EXPOSE,
             allowed=True,
             audience=context.audience,
             denied_fields={"contributing_factors", "supporting_evidence"} if end_user else set(),
@@ -137,7 +141,7 @@ def build_graph():
 
 
 async def main() -> None:
-    runtime.register(PolicyProvider, CustomerSafePolicy())
+    runtime.register(CustomerSafePolicy())
     graph = runtime.instrument(build_graph())
 
     with runtime.collect_runs() as runs:
@@ -163,12 +167,14 @@ async def main() -> None:
     hidden = {"id", "timestamp", "context"}
     for audience in (Audience.AUDITOR, Audience.END_USER):
         explanation = await runtime.explain_decision(
-            ExplanationRequest(decision_id=decision.id, audience=audience), run=run
+            ExplanationRequest(decision_id=decision.id, audience=audience)
         )
         show(f"Explanation for {audience}", explanation.model_dump(mode="json", exclude=hidden))
 
     store = runtime.registry.require(ProvenanceStore)
-    lineage = await store.lineage(str(run.evidence[0].id), context=execution.context)
+    lineage = await store.lineage(
+        LineageQuery(entity_id=str(run.evidence[0].id), context=execution.context)
+    )
     show(
         "Provenance of the fraud score",
         [f"{link.target_id} {link.relation} {link.source_id}" for link in lineage],

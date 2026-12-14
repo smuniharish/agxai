@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, InstanceOf
 
 from agxai.attribution import HybridAttribution
 from agxai.config import XAIConfig
@@ -31,7 +31,6 @@ from agxai.core.contracts import (
     ObservabilityProvider,
     PolicyProvider,
     ProvenanceStore,
-    RunInterrupt,
 )
 from agxai.core.inputs import (
     CheckpointInput,
@@ -43,6 +42,8 @@ from agxai.core.inputs import (
     NodeExecutionInput,
     ProvenanceInput,
     RetrievalInput,
+    RunInterrupt,
+    StartRunRequest,
     StateDeltaInput,
     ToolExecutionInput,
 )
@@ -90,14 +91,12 @@ from agxai.explanation.engines import (
     _validate_context,
 )
 from agxai.observability import NoOpObservability
-from agxai.plugins import PluginManager, SemanticArtifact, XAIPlugin
+from agxai.plugins import PluginManager, SemanticArtifact
 from agxai.policy import (
     REDACTED,
     DefaultCapturePolicy,
     DefaultPolicyProvider,
     is_sensitive_key,
-    sanitize_mapping,
-    sanitize_model,
     sanitize_value,
 )
 from agxai.storage import InMemoryProvenanceStore
@@ -105,11 +104,12 @@ from agxai.storage import InMemoryProvenanceStore
 from .registry import Registry
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping
     from datetime import datetime
 
     from langchain_core.runnables import Runnable
 
+    from agxai.config import StateSelector
     from agxai.integrations.langgraph import InstrumentedGraph
 
 T = TypeVar("T")
@@ -157,6 +157,8 @@ class Run:
     _added: dict[str, list[BaseModel]] = field(default_factory=dict, init=False, repr=False)
     _sequence: int = field(default=0, init=False, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    # Created once by the first `finish_run` call; retries resume it.
+    _finalization: _Finalization | None = field(default=None, init=False, repr=False)
 
     @property
     def run_id(self) -> UUID:
@@ -218,25 +220,106 @@ class Run:
         with self._lock:
             self._added.setdefault(name, []).append(record)
 
-    def _finish(
-        self,
-        status: ExecutionStatus,
-        ended_at: datetime,
-        exception: ExceptionEvent | None = None,
-    ) -> Execution:
+    def _finish(self, plan: _Finalization, snapshot: Execution) -> bool:
+        """Mark the run finished; return whether records were added since ``snapshot``."""
         with self._lock:
-            if exception is not None:
-                self._added.setdefault("exceptions", []).append(exception)
+            stale = self._current() is not snapshot
+            if plan.exception is not None:
+                self._added.setdefault("exceptions", []).append(plan.exception)
             self._execution = _unvalidated_copy(
-                self._current(), {"status": status, "ended_at": ended_at}
+                self._current(), {"status": plan.status, "ended_at": plan.ended_at}
             )
-            return self._execution
+            return stale
 
     def _next_sequence(self) -> int:
         with self._lock:
             value = self._sequence
             self._sequence += 1
             return value
+
+
+@dataclass(slots=True, eq=False)
+class _Delivery:
+    """One event's progress through capture, storage, and observability."""
+
+    event: CanonicalEvent
+    captured: bool | None = None
+    written: bool = False
+    emitted: bool = False
+
+
+@dataclass(slots=True, eq=False)
+class _Finalization:
+    """The fixed outcome of finishing a run, and how far it has been carried out.
+
+    Every record and event is built once, with its ID and sequence, so a retry
+    after a partial failure re-delivers the same records rather than new ones.
+    """
+
+    status: ExecutionStatus
+    ended_at: datetime
+    exception: ExceptionEvent | None
+    interactions: tuple[tuple[HumanInteraction, _Delivery], ...]
+    terminal: _Delivery | None
+    committed: bool = False
+    # Set while one caller carries the plan out; concurrent callers wait on it.
+    active: Future[None] | None = None
+
+    @property
+    def done(self) -> bool:
+        return (
+            self.committed
+            and all(_delivered(delivery) for _, delivery in self.interactions)
+            and (self.terminal is None or _delivered(self.terminal))
+        )
+
+
+def _delivered(delivery: _Delivery) -> bool:
+    return delivery.captured is False or (delivery.written and delivery.emitted)
+
+
+class FinishRunRequest(BaseModel):
+    """How a run ended, passed to `XAIRuntime.finish_run`.
+
+    The outcome is ``CANCELLED`` when ``cancelled`` is set, otherwise ``FAILED``
+    when ``error`` is set, otherwise ``INTERRUPTED`` when ``interrupts`` or
+    ``pending_nodes`` is non-empty, and ``COMPLETED`` otherwise.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True)
+
+    run: InstanceOf[Run] = Field(description="The run to finish; kept by identity.")
+    error: BaseException | None = Field(
+        default=None,
+        description="The exception the run failed with; recorded as an `ExceptionEvent`.",
+    )
+    cancelled: bool = Field(default=False, description="Whether the run was cancelled.")
+    interrupts: tuple[RunInterrupt, ...] = Field(
+        default=(),
+        description=(
+            "The interrupts the run paused on. Each becomes one ``INTERRUPT`` "
+            "`HumanInteraction` with the interrupt's ``id`` as ``request_reference`` "
+            "and its ``value`` in the metadata."
+        ),
+    )
+    pending_nodes: tuple[str, ...] = Field(
+        default=(),
+        description=(
+            "The nodes a static breakpoint paused before. Without ``interrupts`` "
+            "they are listed in one ``INTERRUPT`` interaction's metadata."
+        ),
+    )
+
+    @property
+    def status(self) -> ExecutionStatus:
+        """The terminal status this request finishes the run with."""
+        if self.cancelled:
+            return ExecutionStatus.CANCELLED
+        if self.error is not None:
+            return ExecutionStatus.FAILED
+        if self.interrupts or self.pending_nodes:
+            return ExecutionStatus.INTERRUPTED
+        return ExecutionStatus.COMPLETED
 
 
 def _unvalidated_copy(execution: Execution, changes: Mapping[str, object]) -> Execution:
@@ -442,72 +525,35 @@ class XAIRuntime:
     can coexist in one process.
     """
 
-    def __init__(
-        self,
-        config: XAIConfig | None = None,
-        registry: Registry | None = None,
-        *,
-        application_id: str = "application",
-        tenant_id: str = "default",
-        graph_id: str = "graph",
-        plugins: tuple[XAIPlugin, ...] = (),
-        custom_state_capture: Callable[[Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]]
-        | None = None,
-    ) -> None:
+    def __init__(self, config: XAIConfig | None = None) -> None:
         """Build a runtime with working in-memory defaults for every capability.
 
         Args:
-            config: Capture, failure, and concurrency settings. Defaults to
-                ``XAIConfig()`` (delta capture, fail-open, 32 concurrent
-                operations); see `XAIConfig`.
-            registry: The capability registry backing `register`. Defaults to a
-                new, empty `Registry`; pass one only to share providers between
-                runtimes.
-            application_id: Default application identifier for every recorded
-                `ExecutionContext`; override per call with the
-                ``xai_application_id`` key of the call config's ``metadata``.
-            tenant_id: Default tenant identifier (override: ``xai_tenant_id``).
-            graph_id: Default graph identifier (override: ``xai_graph_id``).
-            plugins: `XAIPlugin` instances that receive every semantic artifact
-                (evidence, decision, memory reference) as it is recorded.
-            custom_state_capture: Required when ``config.capture_state`` is
-                ``CaptureMode.CUSTOM``. Given a node's state before and after it
-                ran, as the read-only sanitized JSON mappings held by
-                `StateDeltaInput`, returns the mapping of fields to record.
-
-        Raises:
-            ValueError: If ``CaptureMode.CUSTOM`` is configured without
-                ``custom_state_capture``.
+            config: Identity, capture, redaction, failure, and concurrency
+                settings. Defaults to ``XAIConfig()``; see `XAIConfig`.
 
         Note:
-            Every capability that is not already in ``registry`` is
-            pre-registered with a default — `InMemoryProvenanceStore`,
-            `NoOpObservability`, `HybridAttribution`,
+            Every capability is pre-registered with a default —
+            `InMemoryProvenanceStore`, `NoOpObservability`, `HybridAttribution`,
             `StructuredExplanationEngine`, `DefaultPolicyProvider`, and
             `DefaultCapturePolicy` — so the runtime works with zero
-            configuration. Call `register` to replace any of them.
+            configuration. Call `register` to replace any of them, and
+            ``runtime.plugins.add`` to add plugins.
         """
         self.config = config or XAIConfig()
-        if self.config.capture_state is CaptureMode.CUSTOM and custom_state_capture is None:
-            raise ValueError("CaptureMode.CUSTOM requires custom_state_capture")
-        self.registry = registry or Registry()
-        defaults: tuple[tuple[type[object], object], ...] = (
-            (ProvenanceStore, InMemoryProvenanceStore()),
-            (ObservabilityProvider, NoOpObservability()),
-            (AttributionEngine, HybridAttribution()),
-            (ExplanationEngine, StructuredExplanationEngine()),
-            (PolicyProvider, DefaultPolicyProvider()),
-            (CapturePolicy, DefaultCapturePolicy()),
-        )
-        for capability, provider in defaults:
-            if self.registry.get(capability) is None:
-                self.registry.register(capability, provider)
-        self.application_id = application_id
-        self.tenant_id = tenant_id
-        self.graph_id = graph_id
-        self.custom_state_capture = custom_state_capture
+        self.registry = Registry()
+        for provider in (
+            InMemoryProvenanceStore(),
+            NoOpObservability(),
+            HybridAttribution(),
+            StructuredExplanationEngine(),
+            DefaultPolicyProvider(),
+            DefaultCapturePolicy(),
+        ):
+            self.registry.register(provider)
+        self._redactor = self.config.redactor
         self.plugins = PluginManager(
-            plugins, _prepare=self._prepare_plugin_artifact, _admit=self._admit_plugin_operation
+            _prepare=self._prepare_plugin_artifact, _admit=self._admit_plugin_operation
         )
         self._slots = _Slots(self.config.max_concurrency)
         self._errors: deque[Exception] = deque(maxlen=100)
@@ -517,9 +563,11 @@ class XAIRuntime:
         self._drained: Future[None] | None = None
         self._close_result: Future[None] | None = None
         self._run_lock = threading.Lock()
+        self._finish_lock = threading.Lock()
         self._run_scopes: weakref.WeakKeyDictionary[Run, tuple[str, str, str, UUID]] = (
             weakref.WeakKeyDictionary()
         )
+        self._decision_runs: weakref.WeakValueDictionary[UUID, Run] = weakref.WeakValueDictionary()
 
     @property
     def errors(self) -> tuple[Exception, ...]:
@@ -535,14 +583,19 @@ class XAIRuntime:
         active = _active_run.get()
         return active[1] if active is not None and active[0] is self else None
 
-    def register(self, capability: type[T], provider: T) -> T:
-        """Register or replace the provider of one capability.
+    def register[Provider](self, provider: Provider) -> Provider:
+        """Register a provider for every capability base class it subclasses.
+
+        The capabilities are `ProvenanceStore`, `ObservabilityProvider`,
+        `AttributionEngine`, `ExplanationEngine`, `PolicyProvider`, and
+        `CapturePolicy`. The provider replaces the current provider of each.
 
         Raises:
-            TypeError: If ``provider`` is not an instance of a ``capability`` subclass.
+            TypeError: If ``provider`` subclasses none of them.
+            RuntimeError: If the runtime is closed.
         """
         self._ensure_open()
-        return self.registry.register(capability, provider)
+        return self.registry.register(provider)
 
     def instrument[Input, Output](
         self, graph: Runnable[Input, Output] | InstrumentedGraph[Input, Output]
@@ -605,7 +658,7 @@ class XAIRuntime:
                 await graph.ainvoke({"amount": 9200})
             (run,) = runs
             explanation = await runtime.explain_decision(
-                ExplanationRequest(decision_id=run.decisions[-1].id), run=run
+                ExplanationRequest(decision_id=run.decisions[-1].id)
             )
             ```
         """
@@ -638,7 +691,7 @@ class XAIRuntime:
         The mapping uses ``metadata`` and ``configurable`` sections, compatible
         with LangChain's ``RunnableConfig`` but requiring no framework dependency.
         ``metadata`` keys ``xai_application_id``, ``xai_tenant_id``,
-        ``xai_graph_id``, and ``xai_run_id`` override the runtime defaults (a
+        ``xai_graph_id``, and ``xai_run_id`` override the configured defaults (a
         new random run ID otherwise); ``metadata["trace_id"]`` becomes the trace
         ID; ``configurable`` ``thread_id`` and ``checkpoint_id`` are recorded.
         Remaining metadata, except `RUN_ID_METADATA_KEY`, is sanitized and kept
@@ -655,14 +708,14 @@ class XAIRuntime:
         except ValueError as exc:
             raise ValueError("metadata['xai_run_id'] must be a UUID") from exc
         return ExecutionContext(
-            application_id=str(metadata.get("xai_application_id", self.application_id)),
-            tenant_id=str(metadata.get("xai_tenant_id", self.tenant_id)),
-            graph_id=str(metadata.get("xai_graph_id", self.graph_id)),
+            application_id=str(metadata.get("xai_application_id", self.config.application_id)),
+            tenant_id=str(metadata.get("xai_tenant_id", self.config.tenant_id)),
+            graph_id=str(metadata.get("xai_graph_id", self.config.graph_id)),
             run_id=resolved_run_id,
             thread_id=_optional_string(configurable.get("thread_id")),
             trace_id=_optional_string(metadata.get("trace_id")),
             checkpoint_id=_optional_string(configurable.get("checkpoint_id")),
-            metadata=self._sanitize_mapping(
+            metadata=self._redactor.mapping(
                 {
                     key: value
                     for key, value in metadata.items()
@@ -671,26 +724,30 @@ class XAIRuntime:
             ),
         )
 
-    async def start_run(
-        self, config: Mapping[str, Any] | None = None, *, continuation_of: UUID | None = None
-    ) -> Run:
+    async def start_run(self, request: StartRunRequest) -> Run:
         """Start a run: record a ``RUNNING`` `Execution` and an ``execution.started`` event.
 
         Instrumented calls do this for you. Call it directly only to record
-        artifacts for work that does not go through an instrumented graph.
+        artifacts for work that does not go through an instrumented graph, and
+        make the run current with `activate_run` while recording into it.
 
         Args:
-            config: The call's config mapping; see
-                `context_from_config`.
-            continuation_of: The ``run_id`` of the earlier run this run
-                continues, stored as `Execution.continuation_of`. Ignored when
-                it equals this run's own ID.
+            request: The run's context (a new run with the configured
+                identifiers when omitted) and the run it continues.
 
         Raises:
             RuntimeError: If the runtime is closed.
+            ValueError: If redaction would change an identifier of the context.
         """
         self._ensure_open()
-        context = self.context_from_config(config)
+        requested = request.context
+        if requested is None:
+            context = self.context_from_config(None)
+        else:
+            context = self._redactor.model(requested)
+            if _scope(context) != _scope(requested):
+                raise ValueError("run context contains an unsafe identifier")
+        continuation_of = request.continuation_of
         execution = Execution(
             context=context,
             status=ExecutionStatus.RUNNING,
@@ -723,96 +780,132 @@ class XAIRuntime:
             collector[1].append(run)
         return run
 
-    async def finish_run(
-        self,
-        run: Run,
-        error: BaseException | None = None,
-        *,
-        cancelled: bool = False,
-        interrupts: Sequence[RunInterrupt] = (),
-        pending_nodes: Sequence[str] = (),
-    ) -> None:
+    async def finish_run(self, request: FinishRunRequest) -> None:
         """Finish a run as completed, failed, cancelled, or interrupted, and persist it.
 
-        Instrumented calls do this for you.
+        Instrumented calls do this for you. Finishing is idempotent: the first
+        call fixes the outcome, every record and event it produces, and their
+        IDs. When a step fails, the run stays ``RUNNING`` until its final
+        `Execution` is stored, and calling again with the same outcome resumes
+        the remaining steps without duplicating records or events; once every
+        step has succeeded, further calls do nothing. Concurrent calls wait for
+        the call in progress. Retries are in-process only: a run whose
+        finalization was interrupted by a process exit is not resumed.
 
-        Args:
-            run: The run to finish.
-            error: The exception the run failed with; the run becomes
-                ``FAILED`` and an `ExceptionEvent` is recorded.
-            cancelled: Whether the run was cancelled; it becomes ``CANCELLED``.
-            interrupts: The interrupts the run paused on; framework
-                instrumentors convert their own interrupt objects to
-                `RunInterrupt`.
-                Unless ``error`` or ``cancelled`` is set, the run becomes
-                ``INTERRUPTED`` and one ``INTERRUPT`` `HumanInteraction` is
-                recorded per interrupt, with the interrupt's ``id`` as
-                ``request_reference`` and its ``value`` in the metadata.
-            pending_nodes: The nodes a static breakpoint (``interrupt_before``
-                or ``interrupt_after``) paused before. Without ``interrupts``,
-                the run becomes ``INTERRUPTED`` and one ``INTERRUPT`` interaction
-                lists them as ``pending_nodes`` in its metadata.
+        The steps are: deliver the ``INTERRUPT`` interactions of an interrupted
+        run, store the final `Execution`, mark the run finished, then deliver
+        the ``execution.completed`` or ``execution.failed`` event.
+
+        Raises:
+            ValueError: If the run is not owned by this runtime, or is already
+                finishing with a different status.
         """
-        self._require_run(run)
-        if error is None and not cancelled and (interrupts or pending_nodes):
-            if interrupts:
-                for item in interrupts:
-                    await self.record_human_interaction(
-                        HumanInteractionInput(
-                            interaction_type=HumanInteractionType.INTERRUPT,
-                            request_reference=item.id,
-                            metadata={"value": item.value},
-                        ),
-                        run=run,
-                    )
-            else:
-                await self.record_human_interaction(
-                    HumanInteractionInput(
-                        interaction_type=HumanInteractionType.INTERRUPT,
-                        metadata={"pending_nodes": list(pending_nodes)},
-                    ),
-                    run=run,
-                )
-            ended_at = utc_now()
-            execution = _unvalidated_copy(
-                run.execution, {"status": ExecutionStatus.INTERRUPTED, "ended_at": ended_at}
-            )
-            if await self._write(execution):
-                run._finish(ExecutionStatus.INTERRUPTED, ended_at)
-            return
-        ended_at = utc_now()
+        run = self._require_run(request.run)
+        while True:
+            with self._finish_lock:
+                plan = run._finalization
+                if plan is None:
+                    plan = run._finalization = self._finalization_plan(run, request)
+                elif plan.status is not request.status:
+                    raise ValueError(f"run is already finishing as {plan.status.value}")
+                if plan.done:
+                    return
+                active = plan.active
+                if active is None:
+                    active = plan.active = Future()
+                    break
+            await wait_for_shared_future(active)
+        try:
+            await self._carry_out(run, plan)
+        finally:
+            with self._finish_lock:
+                plan.active = None
+            active.set_result(None)
+
+    def _finalization_plan(self, run: Run, request: FinishRunRequest) -> _Finalization:
+        status = request.status
+        context = run._execution.context
         exception: ExceptionEvent | None = None
-        if error is None and not cancelled:
-            status = ExecutionStatus.COMPLETED
-            event: CanonicalEvent = ExecutionCompletedEvent(
-                context=run._execution.context, sequence=run._next_sequence()
+        interactions: list[tuple[HumanInteraction, _Delivery]] = []
+        terminal: _Delivery | None = None
+        if status is ExecutionStatus.INTERRUPTED:
+            requests = [
+                HumanInteractionInput(
+                    interaction_type=HumanInteractionType.INTERRUPT,
+                    request_reference=item.id,
+                    metadata={"value": item.value},
+                )
+                for item in request.interrupts
+            ] or [
+                HumanInteractionInput(
+                    interaction_type=HumanInteractionType.INTERRUPT,
+                    metadata={"pending_nodes": list(request.pending_nodes)},
+                )
+            ]
+            for item in requests:
+                interaction = self._redactor.model(self._interaction(context, item))
+                event = InterruptEvent(
+                    context=context, sequence=run._next_sequence(), interaction=interaction
+                )
+                interactions.append((interaction, _Delivery(self._redactor.model(event))))
+        elif status is ExecutionStatus.COMPLETED:
+            terminal = _Delivery(
+                self._redactor.model(
+                    ExecutionCompletedEvent(context=context, sequence=run._next_sequence())
+                )
             )
         else:
-            message = self._sanitize_value(error) if error else ""
+            error = request.error
+            message = self._redactor.value(error) if error is not None else ""
             if not isinstance(message, str):
                 raise ValueError("exception message could not be sanitized")
-            exception = ExceptionEvent(
-                context=run._execution.context,
-                exception_type=type(error).__name__ if error else "CancelledError",
-                message=message or ("execution cancelled" if cancelled else "execution failed"),
+            cancelled = status is ExecutionStatus.CANCELLED
+            exception = self._redactor.model(
+                ExceptionEvent(
+                    context=context,
+                    exception_type=type(error).__name__ if error else "CancelledError",
+                    message=message or ("execution cancelled" if cancelled else "execution failed"),
+                )
             )
-            status = ExecutionStatus.CANCELLED if cancelled else ExecutionStatus.FAILED
-            event = ExecutionFailedEvent(
-                context=run._execution.context,
-                sequence=run._next_sequence(),
-                error=exception,
+            terminal = _Delivery(
+                self._redactor.model(
+                    ExecutionFailedEvent(
+                        context=context, sequence=run._next_sequence(), error=exception
+                    )
+                )
             )
-        current = run.execution
-        changes: dict[str, object] = {"status": status, "ended_at": ended_at}
-        if exception is not None:
-            changes["exceptions"] = (*current.exceptions, exception)
-        execution = _unvalidated_copy(current, changes)
-        if await self._write(execution):
-            run._finish(status, ended_at, exception)
-            await self._event(event)
+        return _Finalization(
+            status=status,
+            ended_at=utc_now(),
+            exception=exception,
+            interactions=tuple(interactions),
+            terminal=terminal,
+        )
+
+    async def _carry_out(self, run: Run, plan: _Finalization) -> None:
+        for interaction, delivery in plan.interactions:
+            if delivery.captured is None:
+                delivery.captured = await self._captured(delivery.event)
+                if delivery.captured:
+                    run._append("human_interactions", interaction)
+            await self._deliver(delivery)
+        if not plan.committed:
+            snapshot = run.execution
+            changes: dict[str, object] = {"status": plan.status, "ended_at": plan.ended_at}
+            if plan.exception is not None:
+                changes["exceptions"] = (*snapshot.exceptions, plan.exception)
+            if not await self._write(_unvalidated_copy(snapshot, changes)):
+                return
+            stale = run._finish(plan, snapshot)
+            plan.committed = True
+            if stale:
+                # Records added while the final Execution was being stored.
+                await self._persist_if_finished(run)
+        if plan.terminal is not None:
+            await self._deliver(plan.terminal)
 
     async def record_human_interaction(
-        self, interaction: HumanInteractionInput, *, run: Run | None = None
+        self, interaction: HumanInteractionInput
     ) -> HumanInteraction:
         """Record a human-in-the-loop interrupt, approval, rejection, edit, or resume.
 
@@ -822,17 +915,9 @@ class XAIRuntime:
 
         Args:
             interaction: What the human did.
-            run: The run to record into; defaults to the current run.
         """
-        target = self._require_run(run)
-        artifact = HumanInteraction(
-            context=target._execution.context,
-            interaction_type=interaction.interaction_type,
-            actor_reference=interaction.actor_reference,
-            request_reference=interaction.request_reference,
-            response_reference=interaction.response_reference,
-            metadata=interaction.model_dump()["metadata"],
-        )
+        target = self._require_run()
+        artifact = self._interaction(target._execution.context, interaction)
         return await self._record(
             target,
             "human_interactions",
@@ -844,9 +929,7 @@ class XAIRuntime:
             ),
         )
 
-    async def record_state_delta(
-        self, delta: StateDeltaInput, *, run: Run | None = None
-    ) -> StateTransition | None:
+    async def record_state_delta(self, delta: StateDeltaInput) -> StateTransition | None:
         """Record a node's state change, filtered by ``config.capture_state``.
 
         The states arrive as sanitized JSON (see `StateDeltaInput`), and
@@ -858,13 +941,12 @@ class XAIRuntime:
 
         Args:
             delta: The node and the states observed before and after it ran.
-            run: The run to record into; defaults to the current run.
 
         Returns:
             The recorded `StateTransition`, or ``None`` when there is no active
             run, ``capture_state`` is ``NONE``, or nothing was selected to record.
         """
-        target = self._resolve_run(run)
+        target = self._resolve_run()
         mode = self.config.capture_state
         if target is None or mode is CaptureMode.NONE:
             return None
@@ -906,18 +988,15 @@ class XAIRuntime:
             ),
         )
 
-    async def record_node(
-        self, node: NodeExecutionInput, *, run: Run | None = None
-    ) -> NodeExecution:
+    async def record_node(self, node: NodeExecutionInput) -> NodeExecution:
         """Record the timing and outcome of one node execution.
 
         Instrumented graphs record every LangGraph node automatically.
 
         Args:
             node: The node, its status, and its timing.
-            run: The run to record into; defaults to the current run.
         """
-        target = self._require_run(run)
+        target = self._require_run()
         artifact = NodeExecution(
             context=target._execution.context,
             node_id=node.node_id,
@@ -939,26 +1018,25 @@ class XAIRuntime:
             ),
         )
 
-    async def record_evidence(self, evidence: EvidenceInput, *, run: Run | None = None) -> Evidence:
+    async def record_evidence(self, evidence: EvidenceInput) -> Evidence:
         """Record material that supports an upcoming decision.
 
         See [Concepts: Evidence](../guide/concepts/evidence.md).
 
         Args:
             evidence: What the evidence is and where it came from.
-            run: The run to record into; defaults to the current run.
 
         Returns:
             The recorded `Evidence`, with a runtime-generated ID and context.
         """
-        target = self._require_run(run)
+        target = self._require_run()
         artifact = Evidence(
             context=target._execution.context,
             **evidence.model_dump(),
         )
         return await self._semantic(target, artifact)
 
-    async def record_decision(self, decision: DecisionInput, *, run: Run | None = None) -> Decision:
+    async def record_decision(self, decision: DecisionInput) -> Decision:
         """Record the action an application selected, and on what basis.
 
         See [Concepts: Decisions](../guide/concepts/decisions.md) and
@@ -967,28 +1045,24 @@ class XAIRuntime:
 
         Args:
             decision: The selected action, its alternatives, factors, and evidence.
-            run: The run to record into; defaults to the current run.
 
         Returns:
             The recorded `Decision`, with a runtime-generated ID and context.
         """
-        target = self._require_run(run)
+        target = self._require_run()
         artifact = Decision(
             context=target._execution.context,
             **decision.model_dump(),
         )
         return await self._semantic(target, artifact)
 
-    async def record_tool(
-        self, tool: ToolExecutionInput, *, run: Run | None = None
-    ) -> ToolExecution:
+    async def record_tool(self, tool: ToolExecutionInput) -> ToolExecution:
         """Record one tool invocation; instrumented graphs record tool calls automatically.
 
         Args:
             tool: The tool, its outcome, and references to its input and output.
-            run: The run to record into; defaults to the current run.
         """
-        target = self._require_run(run)
+        target = self._require_run()
         artifact = ToolExecution(
             context=target._execution.context,
             tool_id=tool.tool_id or tool.tool_name,
@@ -1011,16 +1085,13 @@ class XAIRuntime:
             ),
         )
 
-    async def record_retrieval(
-        self, retrieval: RetrievalInput, *, run: Run | None = None
-    ) -> RetrievalExecution:
+    async def record_retrieval(self, retrieval: RetrievalInput) -> RetrievalExecution:
         """Record one retriever call; instrumented graphs record retrievers automatically.
 
         Args:
             retrieval: The retriever and the documents it returned.
-            run: The run to record into; defaults to the current run.
         """
-        target = self._require_run(run)
+        target = self._require_run()
         artifact = RetrievalExecution(
             context=target._execution.context,
             **retrieval.model_dump(),
@@ -1036,9 +1107,7 @@ class XAIRuntime:
             ),
         )
 
-    async def record_checkpoint(
-        self, checkpoint: CheckpointInput, *, run: Run | None = None
-    ) -> CheckpointReference:
+    async def record_checkpoint(self, checkpoint: CheckpointInput) -> CheckpointReference:
         """Link the run to a framework checkpoint, e.g. one a decision can be replayed from.
 
         Instrumented calls of a checkpointed graph record their checkpoints
@@ -1048,12 +1117,11 @@ class XAIRuntime:
 
         Args:
             checkpoint: The ``configurable["checkpoint_id"]`` and its parent.
-            run: The run to record into; defaults to the current run.
 
         Returns:
             The recorded `CheckpointReference`.
         """
-        target = self._require_run(run)
+        target = self._require_run()
         artifact = CheckpointReference(
             context=target._execution.context,
             checkpoint_id=checkpoint.checkpoint_id,
@@ -1072,16 +1140,13 @@ class XAIRuntime:
             ),
         )
 
-    async def record_memory(
-        self, memory: MemoryInput, *, run: Run | None = None
-    ) -> MemoryReference:
+    async def record_memory(self, memory: MemoryInput) -> MemoryReference:
         """Record a read from or write to long-term memory, by reference.
 
         Args:
             memory: The memory item, the operation, and where it lives.
-            run: The run to record into; defaults to the current run.
         """
-        target = self._require_run(run)
+        target = self._require_run()
         artifact = MemoryReference(
             context=target._execution.context,
             memory_id=memory.memory_id,
@@ -1096,9 +1161,7 @@ class XAIRuntime:
         await self._persist_if_finished(target)
         return artifact
 
-    async def record_provenance(
-        self, provenance: ProvenanceInput, *, run: Run | None = None
-    ) -> ProvenanceLink:
+    async def record_provenance(self, provenance: ProvenanceInput) -> ProvenanceLink:
         """Record a provenance edge from an upstream ``source`` to a downstream ``target``.
 
         See [Concepts: Provenance](../guide/concepts/provenance.md); walk the edges
@@ -1106,12 +1169,11 @@ class XAIRuntime:
 
         Args:
             provenance: The source, the target, and how the target relates to it.
-            run: The run to record into; defaults to the current run.
 
         Returns:
             The recorded `ProvenanceLink`.
         """
-        target = self._require_run(run)
+        target = self._require_run()
         link = ProvenanceLink(
             source_id=provenance.source_id,
             target_id=provenance.target_id,
@@ -1119,12 +1181,12 @@ class XAIRuntime:
             context=target._execution.context,
             metadata=provenance.model_dump()["metadata"],
         )
-        link = self._sanitize_model(link)
+        link = self._redactor.model(link)
         await self._write(link)
         return link
 
     async def record_artifact[DerivedT: AttributionResult | Explanation | PolicyDecision](
-        self, artifact: DerivedT, *, run: Run | None = None
+        self, artifact: DerivedT
     ) -> DerivedT:
         """Keep an attribution, explanation, or policy decision with its run.
 
@@ -1148,8 +1210,14 @@ class XAIRuntime:
                 "PolicyDecision; record evidence, decisions, and memory with "
                 "their record_* methods"
             )
-        target = self._require_run(run)
-        return await self._semantic(target, artifact)
+        self._ensure_open()
+        context = artifact.context
+        scope = _scope(context) if isinstance(context, ExecutionContext) else None
+        with self._run_lock:
+            owners = [run for run, owned in self._run_scopes.items() if owned == scope]
+        if not owners:
+            raise ValueError("artifact does not belong to a live run of this runtime")
+        return await self._semantic(owners[-1], artifact)
 
     async def attribute(self, context: ExplanationContext) -> AttributionResult:
         """Run the registered `AttributionEngine` on ``context``.
@@ -1188,7 +1256,7 @@ class XAIRuntime:
             )
         _validate_context(context)
         policy = self.registry.require(PolicyProvider)
-        decision = await self._run_operation(lambda: policy.evaluate(context, PolicyAction.EXPOSE))
+        decision = await self._run_operation(lambda: policy.evaluate(context))
         if decision is None:
             raise XAIInstrumentationError(
                 "exposure policy evaluation failed; see XAIRuntime.errors"
@@ -1203,7 +1271,7 @@ class XAIRuntime:
         if prepared.attribution is None and not _has_related_restriction(prepared):
             prepared = prepared.model_copy(update={"attribution": await self.attribute(prepared)})
         _validate_context(prepared)
-        sanitized = self._sanitize_model(prepared)
+        sanitized = self._redactor.model(prepared)
         # Redaction patterns must not alter policy field names and weaken authorization.
         sanitized_policies = [
             clean.model_copy(
@@ -1232,33 +1300,33 @@ class XAIRuntime:
             raise XAIInstrumentationError("explanation failed; see XAIRuntime.errors")
         return explanation
 
-    async def explain_decision(
-        self, request: ExplanationRequest, *, run: Run | None = None
-    ) -> Explanation:
+    async def explain_decision(self, request: ExplanationRequest) -> Explanation:
         """Explain a recorded decision using the evidence captured in its run.
 
         Builds the `ExplanationContext` from the run's `Execution`, the
         decision as it was recorded, and the evidence the decision or its factors
         reference (all of the run's evidence when they reference none), then
-        calls `explain`.
+        calls `explain`. The decision is found among the runs this runtime
+        still holds a reference to, wherever the call is made from; keep the
+        `Run` (see `collect_runs`) to explain its decisions later.
 
         Args:
             request: The ID of a decision recorded with `record_decision`, and
                 the audience.
-            run: The decision's run; defaults to the current run. Pass it
-                explicitly after an instrumented call has returned (see
-                `collect_runs`).
 
         Raises:
-            ValueError: If the decision was not recorded in the run.
+            ValueError: If no live run of this runtime recorded the decision.
         """
-        target = self._require_run(run)
-        decision = next(
-            (item for item in target.decisions if item.id == request.decision_id),
-            None,
+        self._ensure_open()
+        with self._run_lock:
+            target = self._decision_runs.get(request.decision_id)
+        decision = (
+            None
+            if target is None
+            else next((item for item in target.decisions if item.id == request.decision_id), None)
         )
-        if decision is None:
-            raise ValueError("decision does not belong to the given run")
+        if target is None or decision is None:
+            raise ValueError("decision was not recorded in a live run of this runtime")
         referenced = set(decision.evidence_ids)
         for factor in decision.factors:
             referenced.update(factor.evidence_ids)
@@ -1399,31 +1467,41 @@ class XAIRuntime:
     def _custom_selection(
         self, before: Mapping[str, Any], after: Mapping[str, Any]
     ) -> Mapping[str, Any] | None:
-        capture = self.custom_state_capture
-        if capture is None:
-            raise ValueError("CaptureMode.CUSTOM requires custom_state_capture")
+        # XAIConfig rejects CaptureMode.CUSTOM without a selector.
+        capture = cast("StateSelector", self.config.custom_state_capture)
         try:
             return capture(before, after)
         except Exception as error:
             self._handle_failure(error)
             return None
 
+    @staticmethod
+    def _interaction(
+        context: ExecutionContext, interaction: HumanInteractionInput
+    ) -> HumanInteraction:
+        return HumanInteraction(
+            context=context,
+            interaction_type=interaction.interaction_type,
+            actor_reference=interaction.actor_reference,
+            request_reference=interaction.request_reference,
+            response_reference=interaction.response_reference,
+            metadata=interaction.model_dump()["metadata"],
+        )
+
     async def _event(self, event: CanonicalEvent) -> None:
-        event = self._sanitize_model(event)
-        if await self._captured(event):
-            await self._publish(event)
+        await self._deliver(_Delivery(self._redactor.model(event)))
 
     async def _record[RecordT: BaseModel](
         self, run: Run, collection: str, item: RecordT, event: CanonicalEvent
     ) -> RecordT:
-        item = self._sanitize_model(item)
-        event = self._sanitize_model(event)
+        item = self._redactor.model(item)
+        event = self._redactor.model(event)
         # A record the capture policy drops is kept nowhere, not even in the
         # Execution, so it cannot reach the store through the final snapshot.
         if not await self._captured(event):
             return item
         run._append(collection, item)
-        await self._publish(event)
+        await self._deliver(_Delivery(event, captured=True))
         await self._persist_if_finished(run)
         return item
 
@@ -1436,15 +1514,35 @@ class XAIRuntime:
         # An event whose policy could not be evaluated is not captured.
         return decision is not None and decision.allowed
 
-    async def _publish(self, event: CanonicalEvent) -> None:
-        await self._write(event)
+    async def _deliver(self, delivery: _Delivery) -> None:
+        """Carry out the steps of ``delivery`` that have not succeeded yet."""
+        if delivery.captured is None:
+            delivery.captured = await self._captured(delivery.event)
+        if not delivery.captured:
+            return
+        if not delivery.written:
+            delivery.written = await self._write(delivery.event)
+        if not delivery.emitted:
+            delivery.emitted = await self._emit(delivery.event)
+
+    async def _emit(self, event: CanonicalEvent) -> bool:
         observer = self.registry.get(ObservabilityProvider)
         # The default provider discards every event, so nothing is sent to it.
-        if observer is not None and type(observer) is not NoOpObservability:
-            await self._run_operation(lambda: observer.emit(event))
+        if observer is None or type(observer) is NoOpObservability:
+            return True
+
+        async def emit() -> bool:
+            await observer.emit(event)
+            return True
+
+        return await self._run_operation(emit) is True
 
     async def _write(self, item: Execution | ProvenanceLink | CanonicalEvent) -> bool:
-        item = self._sanitize_model(item)
+        """Store ``item``; return whether no failure occurred.
+
+        Returns ``True`` without storing anything when no store is registered.
+        """
+        item = self._redactor.model(item)
         store = self.registry.get(ProvenanceStore)
         if store is not None:
 
@@ -1453,7 +1551,7 @@ class XAIRuntime:
                 return True
 
             return await self._run_operation(write) is True
-        elif self.config.failure_mode is FailureMode.STRICT:
+        if self.config.failure_mode is FailureMode.STRICT:
             observer = self.registry.get(ObservabilityProvider)
             if (
                 isinstance(item, Execution | ProvenanceLink)
@@ -1461,47 +1559,22 @@ class XAIRuntime:
                 or isinstance(observer, NoOpObservability)
             ):
                 raise XAIInstrumentationError("strict mode requires a provenance store")
-        return False
+        return True
 
     async def _semantic(self, run: Run, artifact: ArtifactT) -> ArtifactT:
         self._require_run(run)
-        if not isinstance(artifact.context, ExecutionContext) or _scope(artifact.context) != _scope(
-            run._execution.context
-        ):
-            raise ValueError("artifact context does not match the active execution")
-        artifact = self._sanitize_model(artifact)
+        artifact = self._redactor.model(artifact)
         if _scope(artifact.context) != _scope(run._execution.context):
             raise ValueError("artifact context contains an unsafe identifier")
         if not self.plugins.plugins and self.config.failure_mode is FailureMode.STRICT:
             raise XAIInstrumentationError("strict mode requires a plugin for semantic artifacts")
         run._add_artifact(artifact)
+        if isinstance(artifact, Decision):
+            with self._run_lock:
+                self._decision_runs[artifact.id] = run
         if self.plugins.plugins:
             await self._run_operation(lambda: self.plugins.record(artifact))
         return artifact
-
-    def _sanitize_value(self, value: object) -> JsonValue:
-        return sanitize_value(
-            value,
-            redact_emails=self.config.redact_emails,
-            redact_phone_numbers=self.config.redact_phone_numbers,
-            patterns=self.config.redaction_patterns,
-        )
-
-    def _sanitize_mapping(self, value: Mapping[Any, object]) -> dict[str, JsonValue]:
-        return sanitize_mapping(
-            value,
-            redact_emails=self.config.redact_emails,
-            redact_phone_numbers=self.config.redact_phone_numbers,
-            patterns=self.config.redaction_patterns,
-        )
-
-    def _sanitize_model[ModelT: BaseModel](self, model: ModelT) -> ModelT:
-        return sanitize_model(
-            model,
-            redact_emails=self.config.redact_emails,
-            redact_phone_numbers=self.config.redact_phone_numbers,
-            patterns=self.config.redaction_patterns,
-        )
 
     def _admit_plugin_operation(self) -> None:
         with self._lifecycle_lock:
@@ -1510,7 +1583,7 @@ class XAIRuntime:
 
     def _prepare_plugin_artifact(self, artifact: SemanticArtifact) -> SemanticArtifact:
         self._admit_plugin_operation()
-        sanitized = self._sanitize_model(artifact)
+        sanitized = self._redactor.model(artifact)
         with self._run_lock:
             if _scope(sanitized.context) not in self._run_scopes.values():
                 raise ValueError("artifact context is not owned by this runtime")
@@ -1562,7 +1635,7 @@ class XAIRuntime:
 
     def _handle_failure(self, error: Exception) -> None:
         self._errors.append(error)
-        sanitized = self._sanitize_value(error)
+        sanitized = self._redactor.value(error)
         message = sanitized if isinstance(sanitized, str) else "[details withheld]"
         if self.config.failure_mode is FailureMode.FAIL_OPEN:
             logger.warning(
@@ -1575,7 +1648,7 @@ class XAIRuntime:
             f"instrumentation operation failed: {type(error).__name__}: {message}"
         ) from error
 
-    def _resolve_run(self, run: Run | None) -> Run | None:
+    def _resolve_run(self, run: Run | None = None) -> Run | None:
         self._ensure_open()
         target = run or self.current_run
         if target is not None:
@@ -1585,10 +1658,12 @@ class XAIRuntime:
                 raise ValueError("run is not owned by this runtime")
         return target
 
-    def _require_run(self, run: Run | None) -> Run:
+    def _require_run(self, run: Run | None = None) -> Run:
         target = self._resolve_run(run)
         if target is None:
-            raise RuntimeError("no active run: call this inside an instrumented call or pass run=")
+            raise RuntimeError(
+                "no active run: call this inside an instrumented call or activate_run"
+            )
         return target
 
     def _ensure_open(self) -> None:

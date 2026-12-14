@@ -23,7 +23,7 @@ from _shared import chat_model, show
 from langchain.agents import create_agent
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
-from agxai import XAIRuntime
+from agxai import XAIConfig, XAIRuntime
 
 
 async def main() -> None:
@@ -39,7 +39,7 @@ async def main() -> None:
     tools = await client.get_tools()
     print(f"Loaded {len(tools)} MCP tools, e.g. {[item.name for item in tools[:4]]}")
 
-    runtime = XAIRuntime(graph_id="mcp-browser-agent")
+    runtime = XAIRuntime(XAIConfig(graph_id="mcp-browser-agent"))
     task = (
         "Use the browser tools to open https://example.com and report only the exact "
         "page title you observed."

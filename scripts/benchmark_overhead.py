@@ -41,7 +41,6 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from agxai import (
     LangfuseObservability,
     NoOpObservability,
-    ObservabilityProvider,
     OpenTelemetryObservability,
     XAIRuntime,
 )
@@ -94,7 +93,7 @@ def _langfuse() -> tuple[LangfuseObservability, Callable[[], None]]:
         span_exporter=InMemorySpanExporter(),
         tracer_provider=TracerProvider(),
     )
-    return LangfuseObservability(client), client.shutdown
+    return LangfuseObservability(client=client), client.shutdown
 
 
 def _providers() -> dict[str, Callable[[], tuple[Any, Callable[[], None]]]]:
@@ -145,7 +144,7 @@ async def graph_overhead(runs: int, warmup: int) -> list[Result]:
     for name, build in _providers().items():
         adapter, shutdown = build()
         runtime = XAIRuntime()
-        runtime.register(ObservabilityProvider, adapter)
+        runtime.register(adapter)
         graph = runtime.instrument(_graph())
         try:
             results.append(

@@ -32,14 +32,14 @@ adapters are developer-written and not bundled.
 
 ## `RuntimeError: no active run`
 
-A `record_*` method had no `run=` and no current run.
+A `record_*` method ran with no current run.
 
 | Cause | Fix |
 | --- | --- |
 | The graph was called directly, not through `runtime.instrument(graph)` | Call the instrumented wrapper. |
-| The call came after the instrumented call returned | Keep the run with `collect_runs()` and pass `run=`. |
-| The code runs in a thread you started | Pass `run=`, or use `contextvars.copy_context().run(...)`. |
-| The code runs outside any graph | Use `start_run()` and `finish_run()`, passing `run=` to each call. |
+| The call came after the instrumented call returned | Keep the run with `collect_runs()` and record inside `with runtime.activate_run(run):`. |
+| The code runs in a thread you started | Record inside `with runtime.activate_run(run):`, or use `contextvars.copy_context().run(...)`. |
+| The code runs outside any graph | Use `start_run()`, record inside `activate_run(run)`, then `finish_run()`. |
 | A different `XAIRuntime` instance recorded than the one that instrumented the graph | Use one runtime per application boundary; `current_run` only returns the runs of its own runtime. |
 
 ## No run is recorded

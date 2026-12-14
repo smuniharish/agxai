@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from agxai import ProvenanceLink, XAIRuntime
+from agxai import LineageQuery, ProvenanceLink, XAIRuntime
 from agxai.storage import InMemoryProvenanceStore
 from tests.helpers import State, context, linear_graph
 
@@ -25,7 +25,7 @@ async def test_1000_concurrent_store_writes_stay_within_budget() -> None:
 
     started = time.perf_counter()
     await asyncio.gather(*(store.write(link) for link in links))
-    lineage = await store.lineage("decision", context=ctx)
+    lineage = await store.lineage(LineageQuery(entity_id="decision", context=ctx))
 
     assert len(lineage) == 1000
     assert time.perf_counter() - started < 2.0

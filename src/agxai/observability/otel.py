@@ -48,8 +48,8 @@ class OpenTelemetryObservability(ObservabilityAdapter):
 
     def __init__(
         self,
-        tracer: Tracer | None = None,
         *,
+        tracer: Tracer | None = None,
         tracer_provider: TracerProvider | None = None,
         tracer_name: str = "agxai",
         owns_provider: bool = False,

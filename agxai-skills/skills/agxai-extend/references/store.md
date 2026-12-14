@@ -71,7 +71,7 @@ features may define its own `StoreQuery` subclass and override
   `--json` for machine-readable output.
 - For a database, truncate in `make_store` and point the tests at a disposable
   database. Override `run_scenario` if the driver needs a specific event loop.
-- Then register the store, `runtime.register(ProvenanceStore, store)`, and
+- Then register the store, `runtime.register(store)`, and
   run one real call.
 
 ## Complete example

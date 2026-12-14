@@ -1,4 +1,5 @@
 import asyncio
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -8,11 +9,16 @@ from agxai.policy import REDACTED
 from tests.helpers import RecordingPlugin, context
 
 
-def test_plugins_are_validated_on_construction_and_add() -> None:
-    with pytest.raises(TypeError, match="does not subclass XAIPlugin"):
-        PluginManager([object()])  # pyrefly: ignore[bad-argument-type]
+def manager_with(plugins: list[XAIPlugin], **hooks: Any) -> PluginManager:
+    manager = PluginManager(**hooks)
+    for plugin in plugins:
+        manager.add(plugin)
+    return manager
+
+
+def test_plugins_are_validated_when_added() -> None:
     manager = PluginManager()
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="does not subclass XAIPlugin"):
         manager.add(object())  # pyrefly: ignore[bad-argument-type]
 
     plugin = manager.add(RecordingPlugin())
@@ -23,7 +29,7 @@ def test_plugins_are_validated_on_construction_and_add() -> None:
 async def test_every_plugin_receives_every_call_in_order() -> None:
     log: list[str] = []
     first, second = RecordingPlugin("first", log=log), RecordingPlugin("second", log=log)
-    manager = PluginManager([first, second])
+    manager = manager_with([first, second])
     artifact = Evidence(evidence_type="rule", context=context())
 
     await manager.record(artifact)
@@ -44,7 +50,7 @@ async def test_every_plugin_receives_every_call_in_order() -> None:
 async def test_one_failure_does_not_starve_other_plugins() -> None:
     log: list[str] = []
     healthy = RecordingPlugin("healthy", log=log)
-    manager = PluginManager([RecordingPlugin("broken", fail=True, log=log), healthy])
+    manager = manager_with([RecordingPlugin("broken", fail=True, log=log), healthy])
 
     with pytest.raises(ValueError, match="broken failed"):
         await manager.close()
@@ -53,7 +59,7 @@ async def test_one_failure_does_not_starve_other_plugins() -> None:
 
 
 async def test_multiple_failures_are_grouped() -> None:
-    manager = PluginManager([RecordingPlugin("a", fail=True), RecordingPlugin("b", fail=True)])
+    manager = manager_with([RecordingPlugin("a", fail=True), RecordingPlugin("b", fail=True)])
 
     with pytest.raises(ExceptionGroup) as raised:
         await manager.flush()
@@ -71,7 +77,7 @@ async def test_plugin_mutation_and_failure_cannot_contaminate_other_plugins() ->
             raise ValueError("plugin failed")
 
     healthy = RecordingPlugin("healthy")
-    manager = PluginManager([MutatingPlugin(), healthy])
+    manager = manager_with([MutatingPlugin(), healthy])
     artifact = Evidence(evidence_type="rule", context=context(), metadata={"safe": "value"})
 
     with pytest.raises(ValueError, match="plugin failed"):
@@ -83,7 +89,7 @@ async def test_plugin_mutation_and_failure_cannot_contaminate_other_plugins() ->
 
 async def test_direct_plugin_dispatch_validates_and_sanitizes_artifacts() -> None:
     plugin = RecordingPlugin()
-    manager = PluginManager([plugin])
+    manager = manager_with([plugin])
     artifact = Decision(
         context=context(),
         decision_type="routing",
@@ -103,7 +109,7 @@ async def test_direct_plugin_dispatch_validates_and_sanitizes_artifacts() -> Non
 
 async def test_malformed_prebuilt_artifacts_are_rejected_without_exposing_values() -> None:
     plugin = RecordingPlugin()
-    manager = PluginManager([plugin])
+    manager = manager_with([plugin])
     malformed = Evidence.model_construct(
         evidence_type="rule",
         context={"password": "INVALID_ARTIFACT_SECRET"},  # pyrefly: ignore[bad-argument-type]
@@ -118,7 +124,7 @@ async def test_malformed_prebuilt_artifacts_are_rejected_without_exposing_values
 
 async def test_custom_preparation_cannot_bypass_plugin_sanitization() -> None:
     plugin = RecordingPlugin()
-    manager = PluginManager([plugin], _prepare=lambda artifact: artifact)
+    manager = manager_with([plugin], _prepare=lambda artifact: artifact)
     artifact = Evidence(
         evidence_type="rule", context=context(), metadata={"password": "PREPARATION_SECRET"}
     )
@@ -129,7 +135,7 @@ async def test_custom_preparation_cannot_bypass_plugin_sanitization() -> None:
 
 
 async def test_plugin_registration_is_rejected_after_close() -> None:
-    manager = PluginManager([RecordingPlugin()])
+    manager = manager_with([RecordingPlugin()])
     await manager.close()
 
     with pytest.raises(RuntimeError, match="closed"):
@@ -151,7 +157,7 @@ async def test_plugin_close_drains_dispatch_and_is_idempotent() -> None:
             await super().record(artifact)
 
     plugin = Blocking()
-    manager = PluginManager([plugin])
+    manager = manager_with([plugin])
     dispatch = asyncio.create_task(
         manager.record(Evidence(evidence_type="rule", context=context()))
     )
@@ -185,7 +191,7 @@ async def test_spawned_task_can_close_manager_after_dispatch_has_finished() -> N
             await super().record(artifact)
 
     plugin = SpawningPlugin()
-    manager = PluginManager([plugin])
+    manager = manager_with([plugin])
     await manager.record(Evidence(evidence_type="rule", context=context()))
     assert plugin.closing is not None
     plugin.go.set()
@@ -200,7 +206,7 @@ async def test_plugin_cannot_close_its_manager_during_dispatch() -> None:
         async def record(self, artifact) -> None:
             await manager.close()
 
-    manager = PluginManager([ReentrantPlugin()])
+    manager = manager_with([ReentrantPlugin()])
     with pytest.raises(RuntimeError, match="active operation"):
         await asyncio.wait_for(
             manager.record(Evidence(evidence_type="rule", context=context())), timeout=1
@@ -214,7 +220,7 @@ async def test_plugin_close_continues_after_a_plugin_cancels() -> None:
             raise asyncio.CancelledError
 
     healthy = RecordingPlugin()
-    manager = PluginManager([healthy, Cancelling()])
+    manager = manager_with([healthy, Cancelling()])
 
     with pytest.raises(asyncio.CancelledError):
         await manager.close()
@@ -237,7 +243,7 @@ async def test_cancelled_close_waits_for_other_plugins_and_reports_failure(
             raise ValueError("close failed")
 
     healthy, broken = RecordingPlugin(), BlockingFailure()
-    manager = PluginManager([healthy, broken])
+    manager = manager_with([healthy, broken])
     owner = asyncio.create_task(manager.close())
     await broken.started.wait()
     waiter = asyncio.create_task(manager.close())
@@ -256,7 +262,7 @@ async def test_cancelled_close_waits_for_other_plugins_and_reports_failure(
 
 async def test_unsupported_artifacts_are_rejected_before_any_plugin_runs() -> None:
     plugin = RecordingPlugin()
-    manager = PluginManager([plugin])
+    manager = manager_with([plugin])
 
     with pytest.raises(TypeError, match="supported semantic model"):
         await manager.record(object())  # pyrefly: ignore[bad-argument-type]
@@ -266,7 +272,7 @@ async def test_unsupported_artifacts_are_rejected_before_any_plugin_runs() -> No
 
 async def test_close_after_a_completed_close_does_not_close_plugins_again() -> None:
     plugin = RecordingPlugin()
-    manager = PluginManager([plugin])
+    manager = manager_with([plugin])
 
     await manager.close()
     await manager.close()
@@ -280,7 +286,7 @@ async def test_cancellation_raised_by_a_plugin_stops_dispatch() -> None:
             raise asyncio.CancelledError
 
     later = RecordingPlugin("later")
-    manager = PluginManager([Cancelling(), later])
+    manager = manager_with([Cancelling(), later])
 
     with pytest.raises(asyncio.CancelledError):
         await manager.record(Evidence(evidence_type="rule", context=context()))
@@ -297,7 +303,7 @@ async def test_close_reports_failures_that_accompany_a_plugin_cancellation(
             raise asyncio.CancelledError
 
     log: list[str] = []
-    manager = PluginManager(
+    manager = manager_with(
         [RecordingPlugin("broken", fail=True, log=log), Cancelling("cancelling", log=log)]
     )
 
@@ -321,7 +327,7 @@ async def test_repeated_cancellation_of_close_still_waits_for_plugin_cleanup() -
             await super().close()
 
     plugin = Blocking()
-    manager = PluginManager([plugin])
+    manager = manager_with([plugin])
     closer = asyncio.create_task(manager.close())
     await plugin.started.wait()
     for _ in range(2):

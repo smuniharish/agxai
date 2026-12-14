@@ -11,7 +11,10 @@ record approvals made outside the graph.
 ```python
 def human_review(state: WireTransfer) -> WireTransfer:
     approved = interrupt(
-        {"question": f"Approve a ${state['amount']:,.0f} wire transfer?", "amount": state["amount"]}
+        {
+            "question": f"Approve a ${state['amount']:,.0f} wire transfer?",
+            "amount": state["amount"],
+        }
     )
     return {"approved": bool(approved)}
 
@@ -96,7 +99,8 @@ are still recorded. Checkpoint records, `continuation_of`, and static
 breakpoints need the state reads: without them, a run that stops at a
 breakpoint is recorded as `completed`. To link checkpoints yourself, for example
 from a system that is not a LangGraph checkpointer, call
-`runtime.record_checkpoint(CheckpointInput(checkpoint_id=..., parent_checkpoint_id=..., restored=...), run=run)`.
+`runtime.record_checkpoint(CheckpointInput(checkpoint_id=..., parent_checkpoint_id=..., restored=...))`
+inside `with runtime.activate_run(run):`.
 
 ## Record approvals made outside the graph
 
@@ -104,14 +108,14 @@ When a decision is approved in another system, such as a case-management tool,
 record it on the run it belongs to:
 
 ```python
-await runtime.record_human_interaction(
-    HumanInteractionInput(
-        interaction_type=HumanInteractionType.APPROVAL,
-        actor_reference="reviewer:ana.lopez",
-        response_reference="case-tool://cases/8841/approval",
-    ),
-    run=run,
-)
+with runtime.activate_run(run):
+    await runtime.record_human_interaction(
+        HumanInteractionInput(
+            interaction_type=HumanInteractionType.APPROVAL,
+            actor_reference="reviewer:ana.lopez",
+            response_reference="case-tool://cases/8841/approval",
+        )
+    )
 ```
 
 Interaction types are `interrupt`, `approval`, `rejection`, `edit`, and

@@ -17,8 +17,8 @@ framework and provider integration is an optional extra.
     uv add "agxai[langgraph]"
     ```
 
-The `langgraph` extra installs LangGraph 1.x (1.2.24 or newer) and LangChain
-Core 1.x (1.8.5 or newer).
+The `langgraph` extra installs LangGraph 1.x (1.3.3 or newer) and LangChain
+Core 1.x (1.9.4 or newer).
 
 ## Core only
 

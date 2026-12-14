@@ -1,8 +1,8 @@
 # Request models
 
-Each `XAIRuntime` recording and explanation method takes exactly one request
-model, plus an optional keyword-only `run=` that selects the in-memory run to
-record into (it defaults to `runtime.current_run`):
+Each `XAIRuntime` operation takes exactly one request model. Recording methods
+record into `runtime.current_run`; outside an instrumented call, make a run
+current with `with runtime.activate_run(run):`.
 
 ```python
 from agxai import DecisionInput, DecisionType
@@ -22,9 +22,9 @@ A request model holds only what the caller knows. The runtime builds the stored
 [canonical model](models.md) from it and generates everything else: the `id`,
 `timestamp`, `schema_version`, the `ExecutionContext` (application, tenant,
 graph, run, thread, trace), and the event sequence number. None of those fields
-exist on a request model, so a caller cannot spoof them. `run=` is a separate
-argument because it is a live runtime handle, not data, and it is never
-validated, serialized, or stored.
+exist on a request model, so a caller cannot spoof them. The run is selected
+by context rather than passed as data, because it is a live runtime handle that
+is never validated, serialized, or stored.
 
 Request models are frozen, reject unknown fields, and reject `NaN` and infinite
 numbers. Names such as `selected_action` and `tool_name` must be non-empty, and
@@ -68,8 +68,8 @@ same records, cached until a record of that kind arrives; `Run.execution` return
 caller or plugin receives can change the run, its stored `Execution`, or a
 later explanation: only the runtime changes a run, and a later record produces
 a new `Execution` rather than changing one already returned. `explain_decision` explains the decision as it
-was recorded in the run, and raises `ValueError` if the run recorded no
-decision with that ID.
+was recorded in its run, and raises `ValueError` if no live run of the runtime
+recorded a decision with that ID.
 
 ## Canonical models as input
 
@@ -77,7 +77,7 @@ decision with that ID.
 `PolicyDecision` itself rather than a request model. These are complete
 records produced by `attribute`, `explain`, or an engine or policy; a request
 model would duplicate every field without separating anything the runtime
-generates. The runtime checks that the artifact belongs to the run, then keeps
+generates. The runtime checks that the artifact belongs to a live run, then keeps
 and dispatches a validated, sanitized copy. Evidence, decisions, and memory
 references are rejected there, because their `record_*` methods own their
 IDs, timestamps, and context.
@@ -115,6 +115,18 @@ IDs, timestamps, and context.
 ## Explanations
 
 ::: agxai.core.inputs.ExplanationRequest
+
+## Runs and stores
+
+::: agxai.core.inputs.StartRunRequest
+
+::: agxai.runtime.FinishRunRequest
+
+::: agxai.core.inputs.RunInterrupt
+
+::: agxai.core.inputs.RecordLookup
+
+::: agxai.core.inputs.LineageQuery
 
 ## Free-form values
 

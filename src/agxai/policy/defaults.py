@@ -80,25 +80,72 @@ _EMAIL = re.compile(r"(?i)\b[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}
 _PHONE = re.compile(r"(?<!\w)(?:\+\d[\d .()-]{7,}\d|\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4})(?!\w)")
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
-class _RedactionOptions:
-    redact_emails: bool
-    redact_phone_numbers: bool
-    patterns: tuple[re.Pattern[str], ...]
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class Redactor:
+    """Deterministic credential minimization, optionally extended with more rules.
+
+    Every redactor withholds obvious credentials: values under keys accepted by
+    `is_sensitive_key`, credential assignments, authorization values, URL
+    passwords, and common API-key shapes. The optional rules add best-effort
+    email and phone-number patterns and trusted, caller-supplied regular
+    expressions. `XAIRuntime` builds one from its `XAIConfig`.
+
+    Pattern matching cannot identify every secret or piece of personal data;
+    configure capture and disclosure accordingly.
+
+    Raises:
+        ValueError: If a pattern is not a valid regular expression.
+    """
+
+    redact_emails: bool = False
+    redact_phone_numbers: bool = False
+    patterns: tuple[str, ...] = ()
+    _compiled: tuple[re.Pattern[str], ...] = dataclasses.field(
+        init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "patterns", tuple(self.patterns))
+        object.__setattr__(self, "_compiled", _compile(self.patterns))
+
+    def value(self, value: object) -> JsonValue:
+        """Convert a value to JSON-safe data while withholding credentials.
+
+        Mappings, sequences, sets, Pydantic models, dataclasses, and exception
+        arguments are converted recursively. Unsupported objects are
+        represented by a type-only marker, never by their representation.
+        Cycles and excessive nesting are bounded.
+        """
+        return _sanitize(value, 0, set(), self)
+
+    def mapping[Key](self, value: Mapping[Key, object]) -> dict[str, JsonValue]:
+        """Sanitize a mapping with `value`, returning string keys."""
+        return _sanitize_mapping(value, 0, {id(value)}, self)
+
+    def model[ModelT: BaseModel](self, model: ModelT) -> ModelT:
+        """Validate and credential-minimize a copy of a canonical model.
+
+        Raises:
+            ValueError: If the model fails validation or contains a cycle.
+        """
+        try:
+            return _sanitize_model(model, 0, set(), self)
+        except Exception:
+            raise ValueError(f"{type(model).__name__} failed validation or sanitization") from None
 
 
 @lru_cache(maxsize=256)
-def _redaction_options(
-    redact_emails: bool, redact_phone_numbers: bool, patterns: tuple[str, ...]
-) -> _RedactionOptions:
-    return _RedactionOptions(
-        redact_emails=redact_emails,
-        redact_phone_numbers=redact_phone_numbers,
-        patterns=tuple(re.compile(pattern) for pattern in patterns),
-    )
+def _compile(patterns: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
+    try:
+        return tuple(re.compile(pattern) for pattern in patterns)
+    except re.error as exc:
+        raise ValueError("invalid redaction pattern") from exc
 
 
-def _redact_text(value: str, options: _RedactionOptions) -> str:
+_DEFAULT = Redactor()
+
+
+def _redact_text(value: str, options: Redactor) -> str:
     def redact_assignment(match: re.Match[str]) -> str:
         captured = match[2]
         if captured.startswith(("'", '"')):
@@ -114,7 +161,7 @@ def _redact_text(value: str, options: _RedactionOptions) -> str:
         value = _EMAIL.sub(REDACTED, value)
     if options.redact_phone_numbers:
         value = _PHONE.sub(REDACTED, value)
-    for pattern in options.patterns:
+    for pattern in options._compiled:
         value = REDACTED.join(pattern.sub(REDACTED, part) for part in value.split(REDACTED))
     return value
 
@@ -137,45 +184,21 @@ def is_sensitive_key(key: str) -> bool:
     )
 
 
-def sanitize_value(
-    value: object,
-    *,
-    redact_emails: bool = False,
-    redact_phone_numbers: bool = False,
-    patterns: tuple[str, ...] = (),
-) -> JsonValue:
-    """Convert a value to JSON-safe data while withholding obvious credentials.
+def sanitize_value(value: object) -> JsonValue:
+    """Convert a value to JSON-safe data with the default `Redactor`.
 
-    Mappings, sequences, sets, Pydantic models, and dataclasses are converted
-    recursively, and any key accepted by `is_sensitive_key` has its value
-    replaced with ``"[not captured]"``. Obvious credential assignments,
-    authorization values, URL passwords, and common API-key shapes are also
-    redacted in strings. Optional email, phone, and caller-supplied regular
-    expression rules provide additional deterministic minimization.
-
-    Unsupported or unserializable objects are represented by a type-only
-    marker, never by their arbitrary representation. Cycles and excessive
-    nesting are bounded. Pattern matching cannot identify every secret or
-    piece of personal data; configure capture and disclosure accordingly.
+    Use a configured `Redactor` to add email, phone-number, or custom rules.
     """
-    options = _redaction_options(redact_emails, redact_phone_numbers, patterns)
-    return _sanitize(value, 0, set(), options)
+    return _DEFAULT.value(value)
 
 
-def sanitize_mapping[Key](
-    value: Mapping[Key, object],
-    *,
-    redact_emails: bool = False,
-    redact_phone_numbers: bool = False,
-    patterns: tuple[str, ...] = (),
-) -> dict[str, JsonValue]:
-    """Sanitize a mapping with `sanitize_value`, returning string keys."""
-    options = _redaction_options(redact_emails, redact_phone_numbers, patterns)
-    return _sanitize_mapping(value, 0, {id(value)}, options)
+def sanitize_mapping[Key](value: Mapping[Key, object]) -> dict[str, JsonValue]:
+    """Sanitize a mapping with the default `Redactor`, returning string keys."""
+    return _DEFAULT.mapping(value)
 
 
 def _sanitize_mapping[Key](
-    value: Mapping[Key, object], depth: int, active: set[int], options: _RedactionOptions
+    value: Mapping[Key, object], depth: int, active: set[int], options: Redactor
 ) -> dict[str, JsonValue]:
     result: dict[str, JsonValue] = {}
     try:
@@ -193,7 +216,7 @@ def _sanitize_mapping[Key](
     return result
 
 
-def _sanitize(value: object, depth: int, active: set[int], options: _RedactionOptions) -> JsonValue:
+def _sanitize(value: object, depth: int, active: set[int], options: Redactor) -> JsonValue:
     if isinstance(value, Enum):
         value = value.value
     if isinstance(value, str):
@@ -220,7 +243,7 @@ def _sanitize(value: object, depth: int, active: set[int], options: _RedactionOp
 
 
 def _sanitize_container(
-    value: object, depth: int, active: set[int], options: _RedactionOptions
+    value: object, depth: int, active: set[int], options: Redactor
 ) -> JsonValue:
     if isinstance(value, Mapping):
         return _sanitize_mapping(value, depth, active, options)
@@ -258,23 +281,13 @@ def _sanitize_container(
     return f"<unsupported: {name}>"
 
 
-def sanitize_model[ModelT: BaseModel](
-    model: ModelT,
-    *,
-    redact_emails: bool = False,
-    redact_phone_numbers: bool = False,
-    patterns: tuple[str, ...] = (),
-) -> ModelT:
-    """Validate and credential-minimize a copy of a canonical model."""
-    options = _redaction_options(redact_emails, redact_phone_numbers, patterns)
-    try:
-        return _sanitize_model(model, 0, set(), options)
-    except Exception:
-        raise ValueError(f"{type(model).__name__} failed validation or sanitization") from None
+def sanitize_model[ModelT: BaseModel](model: ModelT) -> ModelT:
+    """Validate and credential-minimize a copy of a canonical model with the default `Redactor`."""
+    return _DEFAULT.model(model)
 
 
 def _sanitize_model[ModelT: BaseModel](
-    model: ModelT, depth: int, active: set[int], options: _RedactionOptions
+    model: ModelT, depth: int, active: set[int], options: Redactor
 ) -> ModelT:
     if depth >= _MAX_DEPTH or id(model) in active:
         raise ValueError("canonical model contains a cycle or excessive nesting")
@@ -300,7 +313,7 @@ def _sanitize_model[ModelT: BaseModel](
 
 
 def _sanitize_model_member(
-    value: object, depth: int, active: set[int], options: _RedactionOptions
+    value: object, depth: int, active: set[int], options: Redactor
 ) -> object:
     if depth >= _MAX_DEPTH:
         raise ValueError("canonical model contains excessive nesting")
@@ -350,24 +363,15 @@ class DefaultPolicyProvider(PolicyProvider):
     ``contributing_factors``, or ``supporting_evidence`` in your own provider.
     """
 
-    async def evaluate(
-        self,
-        context: ExplanationContext,
-        action: PolicyAction,
-    ) -> PolicyDecision:
-        """Allow ``action``; for exposure, also deny raw and private fields."""
-        exposing = action is PolicyAction.EXPOSE
+    async def evaluate(self, context: ExplanationContext) -> PolicyDecision:
+        """Allow exposure to ``context.audience`` except raw and private fields."""
         return PolicyDecision(
             context=context.execution.context,
             policy_id="default-exposure",
-            action=action,
+            action=PolicyAction.EXPOSE,
             allowed=True,
             audience=context.audience,
-            denied_fields={"private_memory", "raw_content", "content_reference"}
-            if exposing
-            else set(),
+            denied_fields={"private_memory", "raw_content", "content_reference"},
             withhold_related=False,
-            reason="Private memory and raw content are withheld by default."
-            if exposing
-            else "Allowed; only exposure is restricted by default.",
+            reason="Private memory and raw content are withheld by default.",
         )

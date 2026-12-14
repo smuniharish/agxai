@@ -18,7 +18,7 @@ The routing decision selected 'REVIEW'.
 ```
 
 `AgentInstrumentor.instrument()` preserves the callable's input and return
-type. Its `capture()` context creates the run and makes it available to
+type. Its `capture(StartRunRequest())` context creates the run and makes it available to
 recording calls. `collect_runs()` retains the run for explanation after the
 agent returns.
 

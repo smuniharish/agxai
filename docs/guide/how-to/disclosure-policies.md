@@ -19,7 +19,9 @@ from agxai import (
     DecisionInput,
     EvidenceInput,
     ExplanationRequest,
+    FinishRunRequest,
     PolicyProvider,
+    StartRunRequest,
     XAIRuntime,
 )
 
@@ -27,22 +29,24 @@ from agxai import (
 @pytest.fixture
 async def recorded():
     runtime = XAIRuntime()
-    runtime.register(PolicyProvider, CustomerSafePolicy())
-    run = await runtime.start_run()
-    score = await runtime.record_evidence(
-        EvidenceInput(evidence_type="tool_result", summary="Fraud score 0.91."), run=run
-    )
-    decision = await runtime.record_decision(
-        DecisionInput(
-            selected_action="HUMAN_REVIEW",
-            evidence_ids=[score.id],
-            factors=[
-                DecisionFactorInput(name="fraud_risk_score", value=0.91, evidence_ids=[score.id])
-            ],
-        ),
-        run=run,
-    )
-    await runtime.finish_run(run)
+    runtime.register(CustomerSafePolicy())
+    run = await runtime.start_run(StartRunRequest())
+    with runtime.activate_run(run):
+        score = await runtime.record_evidence(
+            EvidenceInput(evidence_type="tool_result", summary="Fraud score 0.91.")
+        )
+        decision = await runtime.record_decision(
+            DecisionInput(
+                selected_action="HUMAN_REVIEW",
+                evidence_ids=[score.id],
+                factors=[
+                    DecisionFactorInput(
+                        name="fraud_risk_score", value=0.91, evidence_ids=[score.id]
+                    )
+                ],
+            )
+        )
+    await runtime.finish_run(FinishRunRequest(run=run))
     return runtime, run, decision
 
 
@@ -51,7 +55,7 @@ async def test_only_internal_audiences_see_the_score(recorded, audience) -> None
     runtime, run, decision = recorded
 
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=decision.id, audience=audience), run=run
+        ExplanationRequest(decision_id=decision.id, audience=audience)
     )
 
     if audience == Audience.END_USER:

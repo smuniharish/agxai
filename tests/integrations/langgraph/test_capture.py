@@ -20,7 +20,6 @@ from pydantic import BaseModel
 from agxai import (
     ExecutionStatus,
     HumanInteractionType,
-    ProvenanceStore,
     ToolStatus,
     XAIConfig,
     XAIInstrumentationError,
@@ -371,7 +370,7 @@ async def test_retrievals_record_documents_by_reference() -> None:
 @pytest.mark.parametrize("method", ["ainvoke", "invoke"])
 async def test_fail_closed_errors_propagate_out_of_graph_callbacks(method: str) -> None:
     runtime = XAIRuntime(config=XAIConfig(failure_mode="fail_closed"))
-    runtime.register(ProvenanceStore, FailingStore(only=(StateTransitionEvent,)))
+    runtime.register(FailingStore(only=(StateTransitionEvent,)))
     graph = runtime.instrument(linear_graph(("answer", lambda state: {"answer": "x"})))
     call = (
         graph.ainvoke({"question": "q"})
@@ -385,7 +384,7 @@ async def test_fail_closed_errors_propagate_out_of_graph_callbacks(method: str) 
 
 async def test_fail_open_keeps_the_graph_running_when_capture_fails() -> None:
     runtime = XAIRuntime()
-    runtime.register(ProvenanceStore, FailingStore(only=(StateTransitionEvent,)))
+    runtime.register(FailingStore(only=(StateTransitionEvent,)))
 
     output = await runtime.instrument(
         linear_graph(("answer", lambda state: {"answer": "x"}))

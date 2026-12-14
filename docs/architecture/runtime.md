@@ -18,15 +18,19 @@ kind arrives), and `run.execution` returns the current `Execution`.
 A later record produces a new `Execution`, built when the run is next read,
 so reads and records stay cheap however large the run grows.
 
-- **`start_run(config, continuation_of=...)`** builds the `ExecutionContext`
-  from a config mapping (`metadata` / `configurable`, compatible with LangChain),
-  records a `running` `Execution`, and emits
-  `execution.started`. `continuation_of` names the run this one continues.
+Every public operation takes exactly one request object, so a call never
+mixes a request with unrelated keyword arguments.
+
+- **`start_run(StartRunRequest(context=..., continuation_of=...))`** records a
+  `running` `Execution` and emits `execution.started`. Build the context from a
+  config mapping (`metadata` / `configurable`, compatible with LangChain) with
+  `context_from_config`, or omit it for a new run with the configured
+  identifiers. `continuation_of` names the run this one continues.
 - **`record_*` methods** each take one [request model](../api/inputs.md), such
   as `DecisionInput`, and create one canonical record from it. Every method
   follows the same pipeline: the request is validated when it is constructed;
   because requests are deeply immutable, it cannot change afterwards; the
-  runtime resolves the run (`run=` or `current_run`) and takes the
+  runtime resolves the run from `current_run` (see `activate_run`) and takes the
   `ExecutionContext` from it; it generates the record's `id` and `timestamp`;
   it builds the record from the request's JSON form and sanitizes it, so the
   record shares no object with the request; and it records the result
@@ -36,21 +40,58 @@ so reads and records stay cheap however large the run grows.
   [capture policy](../guide/concepts/policies.md#capture-policy) drops them. Semantic
   records (evidence, decisions, memory references) are kept on the run and
   delivered to plugins.
-- **`record_artifact(artifact, run=...)`** is the one recording method that
+- **`record_artifact(artifact)`** is the one recording method that
   takes a canonical model instead of a request model. It accepts only an
   `AttributionResult`, `Explanation`, or `PolicyDecision`: complete records
   already produced by `attribute`, `explain`, or an engine or policy, which
-  have no caller-only subset to separate out. The artifact must belong to the
-  run; the runtime keeps a validated, sanitized copy on the run and delivers it
+  have no caller-only subset to separate out. The artifact's context must
+  belong to a live run of the runtime; the runtime keeps a validated, sanitized copy on the run and delivers it
   to plugins. Evidence, decisions, and memory references are rejected, because
   their `record_*` methods own their IDs, timestamps, and context.
-- **`finish_run(run, error, cancelled=..., interrupts=..., pending_nodes=...)`**
-  persists the final `Execution` before committing its terminal status to the
-  run or emitting the terminal event. If that write fails in fail-open mode,
-  the run remains `running`; strict and fail-closed modes raise. A failed
-  startup is not added to `collect_runs`; if its initial `Execution` was
-  persisted but startup then fails, the runtime best-effort writes it as
+- **`finish_run(FinishRunRequest(run=..., error=..., cancelled=..., interrupts=..., pending_nodes=...))`**
+  finishes the run. The outcome is `cancelled` when `cancelled` is set,
+  otherwise `failed` when `error` is set, otherwise `interrupted` when
+  `interrupts` or `pending_nodes` is non-empty, and `completed` otherwise.
+  A failed startup is not added to `collect_runs`; if its initial `Execution`
+  was persisted but startup then fails, the runtime best-effort writes it as
   `failed`.
+
+## Finishing a run
+
+Finishing is idempotent and safe to retry. The first `finish_run` call fixes
+the outcome and every record and event it produces, including their IDs.
+Later calls with the same outcome resume the remaining steps; a call with a
+different outcome raises `ValueError`. Concurrent calls wait for the call in
+progress.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Running: start_run
+    Running --> Interactions: finish_run (interrupted)
+    Running --> Persisted: finish_run (completed, failed, cancelled)
+    Interactions --> Persisted: store final Execution
+    Persisted --> Finished: deliver terminal event
+    Interactions --> Interactions: retry after a failed delivery
+    Persisted --> Persisted: retry after a failed delivery
+    Finished --> [*]
+```
+
+1. An interrupted run delivers one `INTERRUPT` human interaction and
+   `interrupt` event per interrupt (or one for a static breakpoint's
+   `pending_nodes`).
+2. The final `Execution` is stored. Until that write succeeds, the run stays
+   `running`; in `FAIL_OPEN` the failure is recorded in `runtime.errors`, and
+   in `FAIL_CLOSED` and `STRICT` it is raised.
+3. The run is marked finished, so later reads see the terminal status.
+4. A completed run delivers `execution.completed`; a failed or cancelled run
+   delivers `execution.failed`.
+
+A step that succeeded is never repeated, so a retry after a failed event
+delivery does not create a second interaction or terminal event. A delivery
+that failed is sent again with the same event, so stores (which upsert by ID)
+and observability adapters (which deduplicate by event ID) keep one copy.
+Retries are in-process only: AGXAI has no durable outbox, so a run whose
+finalization was cut short by a process exit stays `running` in the store.
 
 A record added after a run has finished, such as an approval made outside the
 graph, rewrites the stored `Execution`, so the store never falls behind the
@@ -58,7 +99,7 @@ in-memory run.
 
 ## Custom framework calls
 
-`FrameworkInstrumentor.capture()` and `capture_sync()` start a run, activate
+`FrameworkInstrumentor.capture(request)` and `capture_sync(request)` start a run, activate
 it for recording calls, and finish it with the correct outcome. `activate_run`
 can also scope a manually managed run without changing its lifecycle.
 See [Custom frameworks](../integrations/custom-frameworks.md).

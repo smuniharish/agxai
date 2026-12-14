@@ -23,18 +23,12 @@ Names that start with an underscore are private. Full reference:
 
 ```python
 class XAIRuntime:
-    def __init__(
-        self,
-        config: XAIConfig | None = None,
-        registry: Registry | None = None,
-        *,
-        application_id: str = "application",
-        tenant_id: str = "default",
-        graph_id: str = "graph",
-        plugins: tuple[XAIPlugin, ...] = (),
-        custom_state_capture: Callable[[Mapping, Mapping], Mapping] | None = None,
-    ) -> None: ...
+    def __init__(self, config: XAIConfig | None = None) -> None: ...
 ```
+
+Every AGXAI-owned public operation takes exactly one request object. The
+runtime's application, tenant, and graph IDs and the custom state selector are
+`XAIConfig` fields; plugins are added with `runtime.plugins.add(plugin)`.
 
 Instrumentation and runs:
 
@@ -43,8 +37,8 @@ Instrumentation and runs:
 | `instrument(graph) -> InstrumentedGraph` | Wrap a compiled graph or any `Runnable`. Instrumenting twice with the same runtime returns the same wrapper. |
 | `collect_runs()` | Context manager yielding a list that receives every `Run` started in the block, including in tasks it spawns. |
 | `current_run` | The `Run` of the instrumented call executing the current node, tool, or middleware; `None` outside one. |
-| `start_run(config=None, *, continuation_of=None) -> Run` | Start a run for work that does not go through an instrumented graph. |
-| `finish_run(run, error=None, *, cancelled=False, interrupts=(), pending_nodes=())` | Finish a manually started run; `interrupts` is a sequence of `RunInterrupt(id, value)`. |
+| `start_run(StartRunRequest(context=None, continuation_of=None)) -> Run` | Start a run for work that does not go through an instrumented graph. Build `context` with `context_from_config`; `None` starts a new run with the configured IDs. |
+| `finish_run(FinishRunRequest(run=run, error=None, cancelled=False, interrupts=(), pending_nodes=()))` | Finish a manually started run; `interrupts` is a sequence of `RunInterrupt(id=..., value=...)`. Idempotent: the first call fixes the outcome, a retry after a failure resumes without duplicating records or events, and a different outcome raises `ValueError`. |
 | `run_sync(coroutine)` | Run a coroutine from synchronous code, such as a `record_*` call in a sync node. |
 | `context_from_config(config) -> ExecutionContext` | Build context from a mapping with `metadata` / `configurable` sections (LangChain-compatible, no framework required). |
 | `activate_run(run)` | Context manager setting `current_run` for recording, restoring the previous context on exit. |
@@ -55,9 +49,9 @@ Instrumentation and runs:
 
 ## Recording
 
-Every method is a coroutine that takes exactly one request model, plus an
-optional keyword-only `run=` (default: `current_run`), and returns the record it
-created, as a copy: changing it never changes the run. Request models are
+Every method is a coroutine that takes exactly one request model, records into
+`current_run` (set it with `activate_run(run)` outside an instrumented call),
+and returns the record it created, as a copy: changing it never changes the run. Request models are
 deeply immutable Pydantic models that reject unknown fields and non-finite
 numbers. Collection fields accept any sequence and store a tuple; nested values
 are frozen `DecisionFactorInput`, `RetrievedDocumentInput`, and
@@ -85,7 +79,7 @@ Explaining:
 
 | Method | Purpose |
 | --- | --- |
-| `explain_decision(ExplanationRequest(decision_id=decision.id, audience=Audience.DEVELOPER), *, run=None) -> Explanation` | Explain the decision as recorded in `run`: gather its evidence, attribute, apply the exposure policy, and render. Raises `ValueError` if no decision with that ID was recorded in `run`. |
+| `explain_decision(ExplanationRequest(decision_id=decision.id, audience=Audience.DEVELOPER)) -> Explanation` | Explain the decision as recorded in its run: gather its evidence, attribute, apply the exposure policy, and render. Raises `ValueError` if no live run of this runtime recorded a decision with that ID. |
 | `explain(context: ExplanationContext) -> Explanation` | The same for a context you build, for example from stored records. |
 | `attribute(context) -> AttributionResult` | Attribution only. |
 
@@ -93,7 +87,7 @@ Providers and lifecycle:
 
 | Member | Purpose |
 | --- | --- |
-| `register(capability, provider)` | Replace the provider of one capability, for example `runtime.register(PolicyProvider, MyPolicy())`. |
+| `register(provider)` | Replace the provider of every capability the provider subclasses, for example `runtime.register(MyPolicy())`. |
 | `registry` | The `Registry`; `registry.require(ProvenanceStore)` returns the active store. |
 | `errors` | The last 100 instrumentation errors, newest last. |
 | `flush()` | Flush the observability provider and plugins. |
@@ -188,9 +182,9 @@ Top-level records have an `id`, a `timestamp`, and a `context`
 
 ## Capabilities and providers
 
-Register a provider with `runtime.register(Capability, provider)`. Every
-capability is an abstract base class: a provider must subclass it, or
-`register` raises `TypeError`.
+Register a provider with `runtime.register(provider)`. Every capability is an
+abstract base class; the provider replaces the provider of every capability it
+subclasses, and `register` raises `TypeError` when it subclasses none.
 
 | Capability | Default | Contract |
 | --- | --- | --- |
@@ -201,7 +195,7 @@ capability is an abstract base class: a provider must subclass it, or
 | `AttributionEngine` | `HybridAttribution` | Implement `async attribute(context) -> AttributionResult`. Also built in: `RuleBasedAttribution`, `EvidenceAttribution` |
 | `ExplanationEngine` | `StructuredExplanationEngine` | Implement `async explain(context) -> Explanation`; set `requires_llm = True` if it calls a model. Also built in: `LLMExplanationEngine(model, *, enabled=False, timeout=30.0)`, which also needs `XAIConfig(llm_explanation_enabled=True)` |
 
-`XAIPlugin` subclasses, passed as `XAIRuntime(plugins=(...))`, receive every
+`XAIPlugin` subclasses, added with `runtime.plugins.add(plugin)`, receive every
 evidence, decision, and memory record through `async record(artifact)`;
 `flush()` and `close()` are optional hooks.
 
@@ -222,5 +216,5 @@ queries a store: `[item async for item in store.query(StoreFilter(...))]`.
 | Error | Raised when |
 | --- | --- |
 | `XAIInstrumentationError` | An operation failed under `FAIL_CLOSED` or `STRICT`, or an explanation could not be produced safely (any mode). |
-| `RuntimeError("no active run: ...")` | A `record_*` call had no `run=` and no current run. |
+| `RuntimeError("no active run: ...")` | A `record_*` call ran with no current run. |
 | `agxai.observability.OptionalDependencyError` | An adapter's SDK is not installed; the message names the extra. |

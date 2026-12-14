@@ -302,15 +302,15 @@ class _Capture:
             return starts.pop(run_id, None)
 
     async def _node_completed(self, start: _NodeStart, outputs: Any) -> None:
-        await self.runtime.record_state_delta(
-            StateDeltaInput(
-                node_id=start.name,
-                before=start.before,
-                after={**start.before, **node_update(outputs)},
-                metadata=start.metadata,
-            ),
-            run=self.run,
-        )
+        with self.runtime.activate_run(self.run):
+            await self.runtime.record_state_delta(
+                StateDeltaInput(
+                    node_id=start.name,
+                    before=start.before,
+                    after={**start.before, **node_update(outputs)},
+                    metadata=start.metadata,
+                ),
+            )
         await self._node_finished(start, ExecutionStatus.COMPLETED)
 
     async def _node_finished(
@@ -319,17 +319,17 @@ class _Capture:
         status: ExecutionStatus,
         extra: Mapping[str, Any] | None = None,
     ) -> None:
-        await self.runtime.record_node(
-            NodeExecutionInput(
-                node_id=start.name,
-                status=status,
-                started_at=start.started_at,
-                attempt=start.attempt,
-                parent_node_id=start.parent,
-                metadata={**start.metadata, **(extra or {})},
-            ),
-            run=self.run,
-        )
+        with self.runtime.activate_run(self.run):
+            await self.runtime.record_node(
+                NodeExecutionInput(
+                    node_id=start.name,
+                    status=status,
+                    started_at=start.started_at,
+                    attempt=start.attempt,
+                    parent_node_id=start.parent,
+                    metadata={**start.metadata, **(extra or {})},
+                ),
+            )
 
     async def _tool(
         self,
@@ -341,16 +341,16 @@ class _Capture:
         metadata = {"langchain_run_id": str(run_id)}
         if error_type is not None:
             metadata["error_type"] = error_type
-        await self.runtime.record_tool(
-            ToolExecutionInput(
-                tool_name=start.name,
-                status=status,
-                tool_call_id=start.tool_call_id,
-                latency_ms=(monotonic() - start.started) * 1000,
-                metadata=metadata,
-            ),
-            run=self.run,
-        )
+        with self.runtime.activate_run(self.run):
+            await self.runtime.record_tool(
+                ToolExecutionInput(
+                    tool_name=start.name,
+                    status=status,
+                    tool_call_id=start.tool_call_id,
+                    latency_ms=(monotonic() - start.started) * 1000,
+                    metadata=metadata,
+                ),
+            )
 
     async def _retrieval(
         self,
@@ -359,21 +359,21 @@ class _Capture:
         documents: Sequence[Document],
         extra: Mapping[str, Any] | None = None,
     ) -> None:
-        await self.runtime.record_retrieval(
-            RetrievalInput(
-                retriever_id=start.name,
-                documents=[
-                    retrieved_document(document, rank)
-                    for rank, document in enumerate(documents, start=1)
-                ],
-                metadata={
-                    "langchain_run_id": str(run_id),
-                    "latency_ms": (monotonic() - start.started) * 1000,
-                    **(extra or {}),
-                },
-            ),
-            run=self.run,
-        )
+        with self.runtime.activate_run(self.run):
+            await self.runtime.record_retrieval(
+                RetrievalInput(
+                    retriever_id=start.name,
+                    documents=[
+                        retrieved_document(document, rank)
+                        for rank, document in enumerate(documents, start=1)
+                    ],
+                    metadata={
+                        "langchain_run_id": str(run_id),
+                        "latency_ms": (monotonic() - start.started) * 1000,
+                        **(extra or {}),
+                    },
+                ),
+            )
 
 
 class _XAICallbackHandler(BaseCallbackHandler):

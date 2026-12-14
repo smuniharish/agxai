@@ -18,7 +18,7 @@ compatibility: >-
   support needs agxai[langgraph]. scripts/verify_setup.py runs offline in the
   project's Python environment.
 metadata:
-  version: "2.0.0"
+  version: "2.0.1"
   documentation: "https://agxai.readthedocs.io"
 ---
 
@@ -52,9 +52,11 @@ Copy this checklist and keep it current:
    tenant boundary:
 
    ```python
-   from agxai import XAIRuntime
+   from agxai import XAIConfig, XAIRuntime
 
-   runtime = XAIRuntime(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
+   runtime = XAIRuntime(
+       XAIConfig(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
+   )
    graph = runtime.instrument(builder.compile())  # called exactly like the graph
    ```
 
@@ -91,7 +93,7 @@ Copy this checklist and keep it current:
        result = await graph.ainvoke({"amount": 9200.0})
    (run,) = runs
    explanation = await runtime.explain_decision(
-       ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.AUDITOR), run=run
+       ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.AUDITOR)
    )
    ```
 
@@ -128,7 +130,8 @@ Copy this checklist and keep it current:
 ## Gotchas
 
 - `RuntimeError: no active run` means a `record_*` call ran outside an
-  instrumented call. Record inside the graph, or pass `run=`.
+  instrumented call. Record inside the graph, or inside
+  `with runtime.activate_run(run):`.
 - Only the wrapper returned by `runtime.instrument(...)` records. Methods that
   build a new runnable, such as `with_retry()` or `bind(...)`, drop the
   instrumentation; `with_config(...)` keeps it.

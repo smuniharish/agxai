@@ -32,7 +32,7 @@ async def test_langfuse_adapter_events_are_queryable_through_the_api() -> None:
     httpx = pytest.importorskip("httpx")
 
     client = langfuse.Langfuse(public_key=public_key, secret_key=secret_key, host=host)
-    adapter = LangfuseObservability(client)
+    adapter = LangfuseObservability(client=client)
     trace_id = uuid.uuid4().hex
     try:
         for sequence in range(3):

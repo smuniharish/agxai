@@ -15,7 +15,7 @@ with runtime.collect_runs() as runs:
 (run,) = runs
 
 explanation = await runtime.explain_decision(
-    ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.AUDITOR), run=run
+    ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.AUDITOR)
 )
 ```
 
@@ -41,17 +41,19 @@ job or a rules engine, can still record evidence and decisions. Start and
 finish the run yourself, and pass it explicitly:
 
 ```python
-run = await runtime.start_run({"metadata": {"trace_id": "job-42"}})
-score = await runtime.record_evidence(
-    EvidenceInput(evidence_type=EvidenceType.TOOL_RESULT, summary="Score 0.91."),
-    run=run,
+run = await runtime.start_run(
+    StartRunRequest(context=runtime.context_from_config({"metadata": {"trace_id": "job-42"}}))
 )
-decision = await runtime.record_decision(
-    DecisionInput(selected_action="HUMAN_REVIEW", evidence_ids=[score.id]), run=run
-)
-await runtime.finish_run(run)
+with runtime.activate_run(run):
+    score = await runtime.record_evidence(
+        EvidenceInput(evidence_type=EvidenceType.TOOL_RESULT, summary="Score 0.91.")
+    )
+    decision = await runtime.record_decision(
+        DecisionInput(selected_action="HUMAN_REVIEW", evidence_ids=[score.id])
+    )
+await runtime.finish_run(FinishRunRequest(run=run))
 
-explanation = await runtime.explain_decision(ExplanationRequest(decision_id=decision.id), run=run)
+explanation = await runtime.explain_decision(ExplanationRequest(decision_id=decision.id))
 ```
 
 Do not combine this with an instrumented call for the same work. The
@@ -82,14 +84,18 @@ class Archive(XAIPlugin):
 
 
 archive = Archive()
-runtime = XAIRuntime(application_id="payments", tenant_id="acme-bank", plugins=(archive,))
+runtime = XAIRuntime(XAIConfig(application_id="payments", tenant_id="acme-bank"))
+runtime.plugins.add(archive)
 ```
 
 ```python
 async def explain_later(run_id) -> None:
     store = runtime.registry.require(ProvenanceStore)
     query = StoreFilter(
-        application_id="payments", tenant_id="acme-bank", run_id=run_id, item_type=Execution
+        application_id="payments",
+        tenant_id="acme-bank",
+        run_id=run_id,
+        item_type=Execution,
     )
     (execution,) = [record async for record in store.query(query)]
     decision = next(
@@ -100,7 +106,10 @@ async def explain_later(run_id) -> None:
     evidence = [archive.artifacts[evidence_id] for evidence_id in decision.evidence_ids]
     explanation = await runtime.explain(
         ExplanationContext(
-            execution=execution, decision=decision, evidence=evidence, audience=Audience.AUDITOR
+            execution=execution,
+            decision=decision,
+            evidence=evidence,
+            audience=Audience.AUDITOR,
         )
     )
     print(explanation.summary)

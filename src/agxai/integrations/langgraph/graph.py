@@ -20,10 +20,18 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.pregel import Pregel
 from langgraph.types import Command
 
-from agxai.core.contracts import RunInterrupt
-from agxai.core.inputs import CheckpointInput, HumanInteractionInput
+from agxai.core.inputs import (
+    CheckpointInput,
+    HumanInteractionInput,
+    RunInterrupt,
+    StartRunRequest,
+)
 from agxai.core.models import HumanInteractionType
-from agxai.runtime.runtime import RUN_ID_METADATA_KEY, XAIInstrumentationError
+from agxai.runtime.runtime import (
+    RUN_ID_METADATA_KEY,
+    FinishRunRequest,
+    XAIInstrumentationError,
+)
 
 from .callbacks import _AsyncXAICallbackHandler, _XAICallbackHandler
 
@@ -130,8 +138,8 @@ class InstrumentedGraph[Input, Output]:
     tools, and middleware. A call made while another call of the same runtime
     is active is treated as nested and passes straight through.
 
-    LangGraph's experimental v3 streaming protocol (``stream_events`` and
-    ``astream_events(version="v3")``) and LangChain's deprecated
+    LangGraph's v3 streaming protocol (``stream_events`` and
+    ``astream_events(version="v3")``, deprecated since LangGraph 1.3) and LangChain's deprecated
     ``astream_log`` cannot be recorded. They reach the wrapped graph unchanged
     and count as failed instrumentation operations, handled by
     `XAIConfig.failure_mode`.
@@ -554,7 +562,11 @@ class InstrumentedGraph[Input, Output]:
             snapshot = await self._read(thread, thread.requested)
             if snapshot is not None and snapshot.metadata is not None:
                 origin = await self._origin(thread, snapshot)
-        run = await self.runtime.start_run(config, continuation_of=origin)
+        run = await self.runtime.start_run(
+            StartRunRequest(
+                context=self.runtime.context_from_config(config), continuation_of=origin
+            )
+        )
         handler = (
             _XAICallbackHandler(self.runtime, run)
             if sync
@@ -575,14 +587,14 @@ class InstrumentedGraph[Input, Output]:
             if snapshot is not None and restored is None:
                 return
             pending = () if restored is None else restored.interrupts
-            await self.runtime.record_human_interaction(
-                HumanInteractionInput(
-                    interaction_type=HumanInteractionType.RESUME,
-                    request_reference=pending[0].id if len(pending) == 1 else None,
-                    metadata={"value": input.resume},
-                ),
-                run=call.run,
-            )
+            with self.runtime.activate_run(call.run):
+                await self.runtime.record_human_interaction(
+                    HumanInteractionInput(
+                        interaction_type=HumanInteractionType.RESUME,
+                        request_reference=pending[0].id if len(pending) == 1 else None,
+                        metadata={"value": input.resume},
+                    ),
+                )
         elif (
             input is None
             and restored is not None
@@ -594,13 +606,13 @@ class InstrumentedGraph[Input, Output]:
         ):
             # Continuing the latest checkpoint past a static breakpoint
             # (interrupt_before/interrupt_after), not retrying a failure or replaying history.
-            await self.runtime.record_human_interaction(
-                HumanInteractionInput(
-                    interaction_type=HumanInteractionType.RESUME,
-                    metadata={"pending_nodes": list(restored.next)},
-                ),
-                run=call.run,
-            )
+            with self.runtime.activate_run(call.run):
+                await self.runtime.record_human_interaction(
+                    HumanInteractionInput(
+                        interaction_type=HumanInteractionType.RESUME,
+                        metadata={"pending_nodes": list(restored.next)},
+                    ),
+                )
 
     async def _end(
         self, call: _Call, error: BaseException | None = None, *, cancelled: bool = False
@@ -625,7 +637,13 @@ class InstrumentedGraph[Input, Output]:
                 )
                 pending = latest.next
         await self.runtime.finish_run(
-            call.run, error, cancelled=cancelled, interrupts=interrupts, pending_nodes=pending
+            FinishRunRequest(
+                run=call.run,
+                error=error,
+                cancelled=cancelled,
+                interrupts=tuple(interrupts),
+                pending_nodes=tuple(pending),
+            )
         )
         if failure is not None:
             raise failure
@@ -667,15 +685,15 @@ class InstrumentedGraph[Input, Output]:
     async def _checkpoint(self, run: Run, snapshot: StateSnapshot, *, restored: bool) -> None:
         # A saved checkpoint's snapshot always names it in its config.
         metadata = snapshot.metadata or {}
-        await self.runtime.record_checkpoint(
-            CheckpointInput(
-                checkpoint_id=snapshot.config["configurable"]["checkpoint_id"],
-                parent_checkpoint_id=_checkpoint_id(snapshot.parent_config),
-                restored=restored,
-                metadata={key: metadata[key] for key in ("source", "step") if key in metadata},
-            ),
-            run=run,
-        )
+        with self.runtime.activate_run(run):
+            await self.runtime.record_checkpoint(
+                CheckpointInput(
+                    checkpoint_id=snapshot.config["configurable"]["checkpoint_id"],
+                    parent_checkpoint_id=_checkpoint_id(snapshot.parent_config),
+                    restored=restored,
+                    metadata={key: metadata[key] for key in ("source", "step") if key in metadata},
+                ),
+            )
 
     def _within[Result](
         self, run: Run, function: Callable[..., Result], *args: Any, **kwargs: Any

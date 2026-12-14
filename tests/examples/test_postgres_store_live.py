@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from agxai import Execution, ExecutionStatus, ProvenanceStore, XAIRuntime
+from agxai import Execution, ExecutionStatus, XAIConfig, XAIRuntime
 from agxai.core import NodeExecutionEvent, StateTransitionEvent
 from agxai.storage import StoreFilter
 from agxai.testing import ProvenanceStoreContract
@@ -69,8 +69,8 @@ class TestPostgresStoreContract(ProvenanceStoreContract):
 def test_instrumented_graph_runs_are_persisted_end_to_end() -> None:
     async def scenario(dsn: str) -> None:
         store = await fresh_store(dsn)
-        runtime = XAIRuntime(application_id="app", tenant_id="tenant", graph_id="live")
-        runtime.register(ProvenanceStore, store)
+        runtime = XAIRuntime(XAIConfig(application_id="app", tenant_id="tenant", graph_id="live"))
+        runtime.register(store)
         graph = runtime.instrument(
             linear_graph(
                 ("score", lambda state: {"count": 1}), ("answer", lambda state: {"answer": "ok"})

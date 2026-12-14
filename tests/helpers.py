@@ -147,8 +147,8 @@ def linear_graph(*nodes: tuple[str, Any], state: type = State, **compile_kwargs:
 async def stored(runtime: XAIRuntime, **filters: Any) -> list[Any]:
     store = runtime.registry.require(ProvenanceStore)
     query = StoreFilter(
-        application_id=runtime.application_id,
-        tenant_id=runtime.tenant_id,
+        application_id=runtime.config.application_id,
+        tenant_id=runtime.config.tenant_id,
         limit=500,
         **filters,
     )

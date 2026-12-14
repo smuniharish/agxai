@@ -18,7 +18,7 @@ from _shared import show
 from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
 
-from agxai import ProvenanceStore, StoreFilter, XAIRuntime
+from agxai import ProvenanceStore, StoreFilter, XAIConfig, XAIRuntime
 
 attempts = {"count": 0}
 
@@ -57,7 +57,9 @@ async def main() -> None:
     builder.add_edge("researcher", "writer")
     builder.add_edge("writer", END)
 
-    runtime = XAIRuntime(application_id="research", tenant_id="demo", graph_id="daily-brief")
+    runtime = XAIRuntime(
+        XAIConfig(application_id="research", tenant_id="demo", graph_id="daily-brief")
+    )
     with runtime.collect_runs() as runs:
         result = await runtime.instrument(builder.compile()).ainvoke(
             {"symbol": "ACME"}, {"metadata": {"trace_id": "brief-2026-10-04"}}

@@ -30,10 +30,13 @@ from agxai import (
     EvidenceInput,
     EvidenceType,
     ExplanationRequest,
+    XAIConfig,
     XAIRuntime,
 )
 
-runtime = XAIRuntime(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
+runtime = XAIRuntime(
+    XAIConfig(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
+)
 
 
 class Review(TypedDict, total=False):
@@ -92,8 +95,7 @@ async def main() -> None:
         result = await graph.ainvoke({"amount": 9200.0})
     (run,) = runs
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.AUDITOR),
-        run=run,
+        ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.AUDITOR)
     )
     print(result["route"], explanation.summary, explanation.reasons)
 
@@ -131,12 +133,12 @@ def score_risk(state: Review) -> Review:
 with runtime.collect_runs() as runs:
     result = graph.invoke({"amount": 9200.0})
 explanation = runtime.run_sync(
-    runtime.explain_decision(ExplanationRequest(decision_id=runs[0].decisions[-1].id), run=runs[0])
+    runtime.explain_decision(ExplanationRequest(decision_id=runs[0].decisions[-1].id))
 )
 ```
 
 The current run reaches tools, middleware, and subgraphs through context
-variables. In a thread you start yourself, pass `run=` explicitly.
+variables. In a thread you start yourself, activate the run with `runtime.activate_run(run)`.
 
 ## Prebuilt agents
 

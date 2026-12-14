@@ -20,6 +20,7 @@ from agxai.policy import (
     REDACTED,
     DefaultCapturePolicy,
     DefaultPolicyProvider,
+    Redactor,
     is_sensitive_key,
     sanitize_mapping,
     sanitize_model,
@@ -302,12 +303,8 @@ def test_redacting_credentials_in_free_text_is_idempotent() -> None:
 
 
 def test_pii_and_custom_patterns_are_configurable() -> None:
-    captured = sanitize_value(
-        "Contact ana@example.test on +1 415 555 1234; customer CUST-839201",
-        redact_emails=True,
-        redact_phone_numbers=True,
-        patterns=(r"CUST-\d+",),
-    )
+    redactor = Redactor(redact_emails=True, redact_phone_numbers=True, patterns=(r"CUST-\d+",))
+    captured = redactor.value("Contact ana@example.test on +1 415 555 1234; customer CUST-839201")
 
     assert isinstance(captured, str)
     assert "ana@example.test" not in captured
@@ -376,15 +373,12 @@ async def test_default_capture_policy_allows_events() -> None:
 async def test_default_exposure_policy_withholds_raw_and_private_fields() -> None:
     explanation_context = ExplanationContext(execution=execution(), audience="end_user")
 
-    exposure = await DefaultPolicyProvider().evaluate(explanation_context, PolicyAction.EXPOSE)
-    capture = await DefaultPolicyProvider().evaluate(explanation_context, PolicyAction.CAPTURE)
+    exposure = await DefaultPolicyProvider().evaluate(explanation_context)
 
     assert exposure.allowed
+    assert exposure.action is PolicyAction.EXPOSE
     assert exposure.audience == "end_user"
     assert exposure.denied_fields == {"private_memory", "raw_content", "content_reference"}
-    assert capture.allowed
-    assert capture.denied_fields == set()
-    assert capture.reason == "Allowed; only exposure is restricted by default."
 
 
 credential_names = st.sampled_from(

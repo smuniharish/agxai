@@ -4,7 +4,27 @@ from __future__ import annotations
 
 from typing import TypeVar, cast
 
+from agxai.core.contracts import (
+    AttributionEngine,
+    CapturePolicy,
+    ExplanationEngine,
+    ObservabilityProvider,
+    PolicyProvider,
+    ProvenanceStore,
+)
+
 Capability = TypeVar("Capability")
+Provider = TypeVar("Provider")
+
+CAPABILITIES: tuple[type[object], ...] = (
+    ProvenanceStore,
+    ObservabilityProvider,
+    AttributionEngine,
+    ExplanationEngine,
+    PolicyProvider,
+    CapturePolicy,
+)
+"""The capability base classes a runtime resolves providers for."""
 
 
 class Registry:
@@ -13,15 +33,22 @@ class Registry:
     def __init__(self) -> None:
         self._providers: dict[type[object], object] = {}
 
-    def register(self, capability: type[Capability], provider: Capability) -> Capability:
-        """Register or replace the provider of ``capability``.
+    def register(self, provider: Provider) -> Provider:
+        """Register ``provider`` for every capability in `CAPABILITIES` it subclasses.
+
+        A provider replaces the current provider of each of those capabilities.
 
         Raises:
-            TypeError: If ``provider`` is not an instance of a ``capability`` subclass.
+            TypeError: If ``provider`` subclasses no capability.
         """
-        if not isinstance(provider, capability):
-            raise TypeError(f"{type(provider).__name__} does not subclass {capability.__name__}")
-        self._providers[capability] = provider
+        capabilities = [
+            capability for capability in CAPABILITIES if isinstance(provider, capability)
+        ]
+        if not capabilities:
+            names = ", ".join(capability.__name__ for capability in CAPABILITIES)
+            raise TypeError(f"{type(provider).__name__} does not subclass any of: {names}")
+        for capability in capabilities:
+            self._providers[capability] = provider
         return provider
 
     def get(self, capability: type[Capability]) -> Capability | None:

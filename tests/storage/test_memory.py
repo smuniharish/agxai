@@ -8,7 +8,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
-from agxai import Execution, ProvenanceLink
+from agxai import Execution, LineageQuery, ProvenanceLink, RecordLookup
 from agxai.core import ExecutionStartedEvent
 from agxai.storage import InMemoryProvenanceStore, StoreFilter
 from agxai.storage import memory as memory_module
@@ -38,13 +38,13 @@ async def test_lineage_walks_upstream_once_per_link_and_survives_cycles() -> Non
         await store.write(item)
         await store.write(item)
 
-    lineage = await store.lineage("c", context=ctx)
-    nearest = await store.lineage("c", context=ctx, max_depth=1)
+    lineage = await store.lineage(LineageQuery(entity_id="c", context=ctx))
+    nearest = await store.lineage(LineageQuery(entity_id="c", context=ctx, max_depth=1))
 
     assert sorted(str(item.id) for item in lineage) == sorted(str(item.id) for item in links)
     assert {item.source_id for item in nearest} == {"b", "x"}
     with pytest.raises(ValueError, match="max_depth"):
-        await store.lineage("c", context=ctx, max_depth=0)
+        await store.lineage(LineageQuery(entity_id="c", context=ctx, max_depth=0))
 
 
 async def test_parents_and_children_are_scoped_to_one_run() -> None:
@@ -53,9 +53,11 @@ async def test_parents_and_children_are_scoped_to_one_run() -> None:
     await store.write(link("a", "b", first))
     await store.write(link("a", "b", second))
 
-    assert len(await store.parents("b", context=first)) == 1
-    assert [item.target_id for item in await store.children("a", context=second)] == ["b"]
-    assert await store.parents("a", context=first) == ()
+    assert len(await store.parents(RecordLookup(entity_id="b", context=first))) == 1
+    assert [
+        item.target_id for item in await store.children(RecordLookup(entity_id="a", context=second))
+    ] == ["b"]
+    assert await store.parents(RecordLookup(entity_id="a", context=first)) == ()
 
 
 async def test_query_filters_orders_and_paginates() -> None:
@@ -98,16 +100,16 @@ async def test_get_returns_the_stored_record_scoped_to_one_run() -> None:
     event = ExecutionStartedEvent(context=context(), sequence=0)
     await store.write(event)
 
-    fetched = await store.get(str(record.id), context=record.context)
+    fetched = await store.get(RecordLookup(entity_id=str(record.id), context=record.context))
     assert fetched is record
-    assert await store.get(str(event.id), context=event.context) == event
-    assert await store.get(str(event.id), context=record.context) is None
-    assert await store.get(str(uuid4()), context=record.context) is None
+    assert await store.get(RecordLookup(entity_id=str(event.id), context=event.context)) == event
+    assert await store.get(RecordLookup(entity_id=str(event.id), context=record.context)) is None
+    assert await store.get(RecordLookup(entity_id=str(uuid4()), context=record.context)) is None
 
     clash = link("a", "b", record.context, id=record.id)
     await store.write(clash)
     with pytest.raises(LookupError, match="ambiguous"):
-        await store.get(str(record.id), context=record.context)
+        await store.get(RecordLookup(entity_id=str(record.id), context=record.context))
 
 
 async def test_equal_ids_in_other_tenants_are_kept_apart() -> None:
@@ -117,8 +119,8 @@ async def test_equal_ids_in_other_tenants_are_kept_apart() -> None:
     await store.write(alpha)
     await store.write(beta)
 
-    assert await store.get(str(alpha.id), context=alpha.context) == alpha
-    assert await store.get(str(alpha.id), context=beta.context) == beta
+    assert await store.get(RecordLookup(entity_id=str(alpha.id), context=alpha.context)) == alpha
+    assert await store.get(RecordLookup(entity_id=str(alpha.id), context=beta.context)) == beta
 
 
 async def test_delete_run_unindexes_every_record_of_the_run() -> None:
@@ -130,7 +132,7 @@ async def test_delete_run_unindexes_every_record_of_the_run() -> None:
 
     assert await store.delete_run(doomed) == 2
     assert await store.delete_run(doomed) == 0
-    assert await store.parents("b", context=doomed) == ()
+    assert await store.parents(RecordLookup(entity_id="b", context=doomed)) == ()
     remaining = await collect(store, StoreFilter(application_id="app", tenant_id="tenant"))
     assert {item.context.run_id for item in remaining} == {kept.run_id}
     assert len(store._records) == 2
@@ -166,8 +168,10 @@ async def test_rewriting_a_link_reindexes_it() -> None:
     await store.write(original)
     await store.write(original.model_copy(update={"target_id": "c"}))
 
-    assert await store.parents("b", context=ctx) == ()
-    assert [item.source_id for item in await store.parents("c", context=ctx)] == ["a"]
+    assert await store.parents(RecordLookup(entity_id="b", context=ctx)) == ()
+    assert [
+        item.source_id for item in await store.parents(RecordLookup(entity_id="c", context=ctx))
+    ] == ["a"]
 
 
 async def test_concurrent_writes_from_many_tasks_are_all_kept() -> None:
@@ -177,7 +181,7 @@ async def test_concurrent_writes_from_many_tasks_are_all_kept() -> None:
 
     await asyncio.gather(*(store.write(item) for item in links))
 
-    assert len(await store.parents("decision", context=ctx)) == 300
+    assert len(await store.parents(RecordLookup(entity_id="decision", context=ctx))) == 300
 
 
 async def test_closed_store_rejects_operations_and_unknown_queries() -> None:
@@ -189,13 +193,13 @@ async def test_closed_store_rejects_operations_and_unknown_queries() -> None:
     with pytest.raises(RuntimeError, match="closed"):
         await store.write(execution())
     with pytest.raises(RuntimeError, match="closed"):
-        await store.get("x", context=context())
+        await store.get(RecordLookup(entity_id="x", context=context()))
     with pytest.raises(RuntimeError, match="closed"):
         await store.delete_run(context())
     with pytest.raises(RuntimeError, match="closed"):
-        await store.parents("x", context=context())
+        await store.parents(RecordLookup(entity_id="x", context=context()))
     with pytest.raises(RuntimeError, match="closed"):
-        await store.lineage("x", context=context())
+        await store.lineage(LineageQuery(entity_id="x", context=context()))
 
 
 async def test_write_started_before_close_cannot_commit_after_close(monkeypatch) -> None:
@@ -294,9 +298,15 @@ class LinkStoreMachine(RuleBasedStateMachine):
     @invariant()
     def queries_match_the_model(self) -> None:
         for node in "abcdef":
-            parents = self._run(self.store.parents(node, context=self.context))
-            children = self._run(self.store.children(node, context=self.context))
-            lineage = self._run(self.store.lineage(node, context=self.context))
+            parents = self._run(
+                self.store.parents(RecordLookup(entity_id=node, context=self.context))
+            )
+            children = self._run(
+                self.store.children(RecordLookup(entity_id=node, context=self.context))
+            )
+            lineage = self._run(
+                self.store.lineage(LineageQuery(entity_id=node, context=self.context))
+            )
             assert {str(item.id) for item in parents} == self._expected_parents(node)
             assert {str(item.id) for item in children} == {
                 key for key, item in self.model.items() if item.source_id == node

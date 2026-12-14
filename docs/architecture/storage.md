@@ -16,12 +16,12 @@ from agxai import ProvenanceStore
 | Method | Kind | Behavior |
 | --- | --- | --- |
 | `write(item)` | abstract | Insert or replace an `Execution`, `ProvenanceLink`, or event. The latest write wins. |
-| `get(entity_id, context=...)` | abstract | One record by its `id` within one run, or `None`. Raises `LookupError` when records of different types share the ID in that run. |
+| `get(lookup)` | abstract | One record by the `RecordLookup`'s `entity_id` within its context's run, or `None`. Raises `LookupError` when records of different types share the ID in that run. |
 | `query(query)` | abstract | Records matching a `StoreFilter`, or your own `StoreQuery` subclass, in a stable order |
-| `parents(entity_id, context=...)` | abstract | Links whose target is the entity, within one run |
-| `children(entity_id, context=...)` | abstract | Links whose source is the entity, within one run |
+| `parents(lookup)` | abstract | Links whose target is the entity, within one run |
+| `children(lookup)` | abstract | Links whose source is the entity, within one run |
 | `delete_run(context)` | abstract | Delete every record of one run and return how many were deleted; `0` when nothing matches |
-| `lineage(entity_id, context=..., max_depth=100)` | inherited | Every upstream link, breadth-first and nearest first, visiting each entity once. Override it only for a faster native query. |
+| `lineage(query)` | inherited | Every upstream link of a `LineageQuery` (default `max_depth=100`), breadth-first and nearest first, visiting each entity once. Override it only for a faster native query. |
 | `close()` | inherited | Does nothing. Override it to release connections. |
 
 Every store must keep three promises:
@@ -63,7 +63,7 @@ Subclass `ProvenanceStore`, implement the six abstract methods, and register
 an instance:
 
 ```python
-runtime.register(ProvenanceStore, MyDatabaseStore(...))
+runtime.register(MyDatabaseStore(...))
 ```
 
 The [PostgreSQL store example](../examples/postgres-store.md) is an illustrative,

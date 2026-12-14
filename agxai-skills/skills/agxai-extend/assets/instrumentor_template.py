@@ -22,6 +22,7 @@ from agxai import (
     ExecutionStatus,
     FrameworkInstrumentor,
     NodeExecutionInput,
+    StartRunRequest,
     ToolExecutionInput,
     ToolStatus,
 )
@@ -42,12 +43,16 @@ class InstrumentedAgent:
         self._instrumentor = instrumentor
 
     async def arun(self, task: str, *, config: Mapping[str, Any] | None = None) -> str:
-        async with self._instrumentor.capture(config):
+        async with self._instrumentor.capture(self._request(config)):
             return await self._agent.arun(task)
 
     def run(self, task: str, *, config: Mapping[str, Any] | None = None) -> str:
-        with self._instrumentor.capture_sync(config):
+        with self._instrumentor.capture_sync(self._request(config)):
             return self._agent.run(task)
+
+    def _request(self, config: Mapping[str, Any] | None) -> StartRunRequest:
+        # Identity comes from XAIConfig; ``config`` may override it per call.
+        return StartRunRequest(context=self._instrumentor.runtime.context_from_config(config))
 
     def __getattr__(self, name: str) -> Any:
         # Everything that is not an entry point behaves exactly as on the agent.

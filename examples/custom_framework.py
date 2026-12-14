@@ -12,6 +12,8 @@ from agxai import (
     EvidenceInput,
     ExplanationRequest,
     FrameworkInstrumentor,
+    StartRunRequest,
+    XAIConfig,
     XAIRuntime,
 )
 
@@ -23,14 +25,14 @@ class AgentInstrumentor(FrameworkInstrumentor[Agent, Agent]):
 
     def instrument(self, target: Agent) -> Agent:
         async def call(amount: float) -> str:
-            async with self.capture():
+            async with self.capture(StartRunRequest()):
                 return await target(amount)
 
         return call
 
 
 async def main() -> None:
-    runtime = XAIRuntime(application_id="payments", graph_id="custom-agent")
+    runtime = XAIRuntime(XAIConfig(application_id="payments", graph_id="custom-agent"))
 
     async def review(amount: float) -> str:
         evidence = await runtime.record_evidence(
@@ -52,7 +54,7 @@ async def main() -> None:
         print(f"Route: {await agent(9200)}")
     (run,) = runs
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=run.decisions[0].id, audience=Audience.AUDITOR), run=run
+        ExplanationRequest(decision_id=run.decisions[0].id, audience=Audience.AUDITOR)
     )
     print(explanation.summary)
     await runtime.close()

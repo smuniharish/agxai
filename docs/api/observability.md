@@ -9,7 +9,7 @@ guarantees they share.
 ```python
 from agxai import ObservabilityProvider, OpenTelemetryObservability
 
-runtime.register(ObservabilityProvider, OpenTelemetryObservability(tracer_provider=provider))
+runtime.register(OpenTelemetryObservability(tracer_provider=provider))
 ```
 
 ## Adapters

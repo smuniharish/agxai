@@ -2,27 +2,46 @@
 
 from __future__ import annotations
 
-import re
+from collections.abc import Callable, Mapping
+from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from .core.models import CaptureMode, FailureMode
+from .policy import Redactor
+
+type StateSelector = Callable[[Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]]
+"""Given a node's state before and after it ran, return the fields to record."""
 
 
 class XAIConfig(BaseModel):
-    """Configuration owned by one runtime instance.
+    """Configuration owned by one runtime instance, and its only constructor argument.
 
-    ``XAIConfig`` is passed once to `XAIRuntime` at construction time and is
-    immutable (``frozen=True``): to change a setting, build a new ``XAIConfig``
-    and a new ``XAIRuntime``. Providers and credentials (storage, observability,
-    attribution, explanation, policy) are injected separately through
-    `XAIRuntime.register`, never through this object, and ``XAIConfig`` never
-    reads environment variables — so two runtimes in one process (one per
+    ``XAIConfig`` is passed once to `XAIRuntime` and is immutable
+    (``frozen=True``): to change a setting, build a new ``XAIConfig`` and a new
+    ``XAIRuntime``. Providers and credentials (storage, observability,
+    attribution, explanation, policy) are registered separately through
+    `XAIRuntime.register`, and plugins are added through
+    ``XAIRuntime.plugins.add``, never through this object. ``XAIConfig`` never
+    reads environment variables, so two runtimes in one process (one per
     tenant, or one per test) can never share configuration by accident.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    application_id: str = Field(
+        default="application",
+        min_length=1,
+        description=(
+            "Default application identifier of every recorded `ExecutionContext`; "
+            "a run's context can override it."
+        ),
+    )
+    tenant_id: str = Field(
+        default="default", min_length=1, description="Default tenant identifier."
+    )
+    graph_id: str = Field(default="graph", min_length=1, description="Default graph identifier.")
     capture_state: CaptureMode = Field(
         default=CaptureMode.DELTA,
         description=(
@@ -30,8 +49,17 @@ class XAIConfig(BaseModel):
             "records only keys whose value changed. `FULL` records every key "
             "present before or after the node, even if unchanged. `SELECTIVE` "
             "records only the changed keys named in `capture_fields`. `CUSTOM` "
-            "delegates selection to the `custom_state_capture` callable passed "
-            "to `XAIRuntime`. `NONE` disables state-transition capture."
+            "delegates selection to `custom_state_capture`. `NONE` disables "
+            "state-transition capture."
+        ),
+    )
+    custom_state_capture: SkipJsonSchema[StateSelector | None] = Field(
+        default=None,
+        exclude=True,
+        description=(
+            "Required when `capture_state` is `CUSTOM`. Given a node's state "
+            "before and after it ran, as read-only sanitized JSON mappings, "
+            "returns the mapping of fields to record."
         ),
     )
     capture_fields: frozenset[str] = Field(
@@ -119,9 +147,20 @@ class XAIConfig(BaseModel):
     @field_validator("redaction_patterns")
     @classmethod
     def _validate_redaction_patterns(cls, patterns: tuple[str, ...]) -> tuple[str, ...]:
-        for pattern in patterns:
-            try:
-                re.compile(pattern)
-            except re.error as exc:
-                raise ValueError("invalid redaction pattern") from exc
+        Redactor(patterns=patterns)
         return patterns
+
+    @property
+    def redactor(self) -> Redactor:
+        """The `Redactor` built from this configuration's redaction settings."""
+        return Redactor(
+            redact_emails=self.redact_emails,
+            redact_phone_numbers=self.redact_phone_numbers,
+            patterns=self.redaction_patterns,
+        )
+
+    @model_validator(mode="after")
+    def _custom_capture_has_selector(self) -> Self:
+        if self.capture_state is CaptureMode.CUSTOM and self.custom_state_capture is None:
+            raise ValueError("CaptureMode.CUSTOM requires custom_state_capture")
+        return self

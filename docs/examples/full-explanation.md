@@ -87,12 +87,12 @@ everything:
 class CustomerSafePolicy(PolicyProvider):
     """End users see the outcome and reasons; other audiences see everything."""
 
-    async def evaluate(self, context: ExplanationContext, action: PolicyAction) -> PolicyDecision:
+    async def evaluate(self, context: ExplanationContext) -> PolicyDecision:
         end_user = context.audience == Audience.END_USER
         return PolicyDecision(
             context=context.execution.context,
             policy_id="customer-safe",
-            action=action,
+            action=PolicyAction.EXPOSE,
             allowed=True,
             audience=context.audience,
             denied_fields={"contributing_factors", "supporting_evidence"} if end_user else set(),
@@ -104,7 +104,7 @@ class CustomerSafePolicy(PolicyProvider):
 ## Running and explaining
 
 ```python
-runtime.register(PolicyProvider, CustomerSafePolicy())
+runtime.register(CustomerSafePolicy())
 graph = runtime.instrument(build_graph())
 
 with runtime.collect_runs() as runs:
@@ -114,11 +114,13 @@ with runtime.collect_runs() as runs:
 (decision,) = run.decisions
 for audience in (Audience.AUDITOR, Audience.END_USER):
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=decision.id, audience=audience), run=run
+        ExplanationRequest(decision_id=decision.id, audience=audience)
     )
 
 store = runtime.registry.require(ProvenanceStore)
-lineage = await store.lineage(str(run.evidence[0].id), context=run.execution.context)
+lineage = await store.lineage(
+    LineageQuery(entity_id=str(run.evidence[0].id), context=run.execution.context)
+)
 ```
 
 ## Output

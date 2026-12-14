@@ -22,7 +22,7 @@ flag bypasses this boundary.
 
 Direct dispatch through a runtime's plugin manager also checks that the
 artifact matches a run issued by that runtime and applies its configured
-redaction patterns. Use `runtime.record_artifact(..., run=run)` to add an
+redaction patterns. Use `runtime.record_artifact(artifact)` to add an
 `AttributionResult`, `Explanation`, or `PolicyDecision` to the run as well as
 dispatch it. A standalone `PluginManager`
 sanitizes artifacts but cannot establish runtime ownership. These checks are
@@ -106,7 +106,7 @@ class NoStateValuesForEU(CapturePolicy):
         )
 
 
-runtime.register(CapturePolicy, NoStateValuesForEU())
+runtime.register(NoStateValuesForEU())
 ```
 
 Running the same one-node graph for two tenants:
@@ -179,7 +179,7 @@ input to LLMs and custom engines. Built-in denials of `private_memory`,
 PolicyDecision(
     context=context.execution.context,
     policy_id="no-inference",
-    action=action,
+    action=PolicyAction.EXPOSE,
     allowed=True,
     audience=context.audience,
     denied_fields={"selected_action"},
@@ -219,12 +219,12 @@ deliberately permit partial disclosure for other restrictions, set
 class CustomerSafePolicy(PolicyProvider):
     """End users see the outcome and reasons; other audiences see everything."""
 
-    async def evaluate(self, context: ExplanationContext, action: PolicyAction) -> PolicyDecision:
+    async def evaluate(self, context: ExplanationContext) -> PolicyDecision:
         end_user = context.audience == Audience.END_USER
         return PolicyDecision(
             context=context.execution.context,
             policy_id="customer-safe",
-            action=action,
+            action=PolicyAction.EXPOSE,
             allowed=True,
             audience=context.audience,
             denied_fields={"contributing_factors", "supporting_evidence"} if end_user else set(),
@@ -233,7 +233,7 @@ class CustomerSafePolicy(PolicyProvider):
         )
 
 
-runtime.register(PolicyProvider, CustomerSafePolicy())
+runtime.register(CustomerSafePolicy())
 ```
 
 The [Explanations](explanations.md#example-two-audiences-one-decision) page

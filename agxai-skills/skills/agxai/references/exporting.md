@@ -16,7 +16,8 @@ class DecisionArchive(XAIPlugin):
     async def record(self, artifact) -> None: ...  # Evidence, Decision, MemoryReference, ...
 
 
-runtime = XAIRuntime(plugins=(DecisionArchive(),))
+runtime = XAIRuntime()
+runtime.plugins.add(DecisionArchive())
 ```
 
 ## Send events to a tracing backend
@@ -26,10 +27,7 @@ One `ObservabilityProvider` receives every event. Install the extra first.
 ```python
 from agxai import ObservabilityProvider, OpenTelemetryObservability
 
-runtime.register(
-    ObservabilityProvider,
-    OpenTelemetryObservability(tracer_provider=provider, owns_provider=True),
-)
+runtime.register(OpenTelemetryObservability(tracer_provider=provider, owns_provider=True))
 ```
 
 | Backend | Extra | Provider |

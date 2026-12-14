@@ -32,10 +32,12 @@ from agxai import (
     EvidenceInput,
     EvidenceType,
     Execution,
+    LineageQuery,
     ProvenanceInput,
     ProvenanceLink,
     ProvenanceStore,
     StoreFilter,
+    XAIConfig,
     XAIRuntime,
 )
 from agxai.core import XAIEvent
@@ -43,7 +45,7 @@ from agxai.core import XAIEvent
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
 
-    from agxai import ExecutionContext
+    from agxai import ExecutionContext, RecordLookup
     from agxai.core import CanonicalEvent, StoreQuery
 
     type StoredItem = Execution | ProvenanceLink | CanonicalEvent
@@ -166,8 +168,9 @@ class PostgresProvenanceStore(ProvenanceStore):
                 ),
             )
 
-    async def get(self, entity_id: str, *, context: ExecutionContext) -> StoredItem | None:
-        """Return the record whose ``id`` is ``entity_id`` in the context's run, if any."""
+    async def get(self, lookup: RecordLookup) -> StoredItem | None:
+        """Return the record whose ``id`` is ``lookup.entity_id`` in the lookup's run, if any."""
+        context, entity_id = lookup.context, lookup.entity_id
         async with self._pool.connection() as connection:
             rows = await (
                 await connection.execute(
@@ -211,17 +214,13 @@ class PostgresProvenanceStore(ProvenanceStore):
         for row in rows:
             yield _decode(*row)
 
-    async def parents(
-        self, entity_id: str, *, context: ExecutionContext
-    ) -> Sequence[ProvenanceLink]:
-        """Return the links whose target is ``entity_id`` within the context's run."""
-        return await self._links(entity_id, context, "target_id")
+    async def parents(self, lookup: RecordLookup) -> Sequence[ProvenanceLink]:
+        """Return the links whose target is ``lookup.entity_id`` within the lookup's run."""
+        return await self._links(lookup, "target_id")
 
-    async def children(
-        self, entity_id: str, *, context: ExecutionContext
-    ) -> Sequence[ProvenanceLink]:
-        """Return the links whose source is ``entity_id`` within the context's run."""
-        return await self._links(entity_id, context, "source_id")
+    async def children(self, lookup: RecordLookup) -> Sequence[ProvenanceLink]:
+        """Return the links whose source is ``lookup.entity_id`` within the lookup's run."""
+        return await self._links(lookup, "source_id")
 
     async def delete_run(self, context: ExecutionContext) -> int:
         """Delete every record of the context's run in one statement; return the count."""
@@ -238,9 +237,8 @@ class PostgresProvenanceStore(ProvenanceStore):
         if self._owns_pool:
             await self._pool.close()
 
-    async def _links(
-        self, entity_id: str, context: ExecutionContext, field: str
-    ) -> tuple[ProvenanceLink, ...]:
+    async def _links(self, lookup: RecordLookup, field: str) -> tuple[ProvenanceLink, ...]:
+        context, entity_id = lookup.context, lookup.entity_id
         async with self._pool.connection() as connection:
             rows = await (
                 await connection.execute(
@@ -274,8 +272,10 @@ async def main() -> None:
         )
     store = PostgresProvenanceStore(dsn)
     await store.open()
-    runtime = XAIRuntime(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
-    runtime.register(ProvenanceStore, store)
+    runtime = XAIRuntime(
+        XAIConfig(application_id="payments", tenant_id="acme-bank", graph_id="fraud-review")
+    )
+    runtime.register(store)
 
     async def score_risk(state: Review) -> Review:
         evidence = await runtime.record_evidence(
@@ -312,7 +312,9 @@ async def main() -> None:
         print(f"Stored {len(records)} records for run {run.run_id}:")
         for name, count in sorted(Counter(type(record).__name__ for record in records).items()):
             print(f"  {name}: {count}")
-        lineage = await store.lineage(str(run.evidence[0].id), context=run.execution.context)
+        lineage = await store.lineage(
+            LineageQuery(entity_id=str(run.evidence[0].id), context=run.execution.context)
+        )
         print(
             "Lineage of the fraud score:",
             [f"{link.target_id} {link.relation} {link.source_id}" for link in lineage],

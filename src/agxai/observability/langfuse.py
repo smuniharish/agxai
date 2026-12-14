@@ -50,8 +50,8 @@ class LangfuseObservability(ObservabilityAdapter):
 
     def __init__(
         self,
-        client: Langfuse | None = None,
         *,
+        client: Langfuse | None = None,
         owns_client: bool = False,
         deduplication_window: int = DEFAULT_DEDUPLICATION_WINDOW,
     ) -> None:

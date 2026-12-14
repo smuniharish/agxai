@@ -21,10 +21,7 @@ from agxai import ObservabilityProvider, OpenTelemetryObservability
 
 provider = TracerProvider()
 provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))  # OTEL_EXPORTER_OTLP_ENDPOINT
-runtime.register(
-    ObservabilityProvider,
-    OpenTelemetryObservability(tracer_provider=provider, owns_provider=True),
-)
+runtime.register(OpenTelemetryObservability(tracer_provider=provider, owns_provider=True))
 ```
 
 ## What is exported

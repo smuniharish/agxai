@@ -23,6 +23,7 @@ from agxai import (
     Explanation,
     ExplanationEngine,
     FailureMode,
+    FinishRunRequest,
     LLMExplanationEngine,
     MemoryOperation,
     NodeExecution,
@@ -31,11 +32,12 @@ from agxai import (
     PolicyDecision,
     PolicyProvider,
     ProvenanceStore,
-    Registry,
+    RecordLookup,
     RetrievedDocumentInput,
     Run,
     RunInterrupt,
     SourceReferenceInput,
+    StartRunRequest,
     StructuredExplanationEngine,
     ToolStatus,
     XAIConfig,
@@ -44,6 +46,7 @@ from agxai import (
 )
 from agxai.core import (
     AttributionContribution,
+    ExecutionCompletedEvent,
     ExecutionContext,
     ExecutionFailedEvent,
     ExecutionStartedEvent,
@@ -65,7 +68,7 @@ from agxai.core.inputs import (
     ToolExecutionInput,
 )
 from agxai.observability import NoOpObservability
-from agxai.policy import REDACTED
+from agxai.policy import REDACTED, Redactor
 from agxai.runtime import runtime as runtime_module
 from agxai.storage import InMemoryProvenanceStore
 from tests.helpers import (
@@ -81,7 +84,14 @@ from tests.helpers import (
 
 
 def make_runtime(**config) -> XAIRuntime:
-    return XAIRuntime(config=XAIConfig(**config), application_id="app", tenant_id="tenant")
+    return XAIRuntime(XAIConfig(**config, application_id="app", tenant_id="tenant"))
+
+
+def runtime_with(*plugins: Any, config: XAIConfig | None = None) -> XAIRuntime:
+    runtime = XAIRuntime(config or XAIConfig(application_id="app", tenant_id="tenant"))
+    for plugin in plugins:
+        runtime.plugins.add(plugin)
+    return runtime
 
 
 def policy(ctx: ExecutionContext, **fields: Any) -> PolicyDecision:
@@ -90,11 +100,9 @@ def policy(ctx: ExecutionContext, **fields: Any) -> PolicyDecision:
     )
 
 
-def test_every_capability_has_a_working_default_unless_already_registered() -> None:
-    registry = Registry()
-    store = registry.register(ProvenanceStore, InMemoryProvenanceStore())
-
-    runtime = XAIRuntime(registry=registry)
+def test_every_capability_has_a_working_default_that_registration_replaces() -> None:
+    runtime = XAIRuntime()
+    store = runtime.register(InMemoryProvenanceStore())
 
     assert runtime.registry.require(ProvenanceStore) is store
     assert isinstance(runtime.registry.require(ObservabilityProvider), NoOpObservability)
@@ -137,11 +145,12 @@ def test_context_from_config_applies_overrides_and_sanitizes_metadata() -> None:
 
 async def test_run_lifecycle_records_ordered_events_and_final_status() -> None:
     runtime = make_runtime()
-    run = await runtime.start_run()
-    await runtime.record_state_delta(
-        StateDeltaInput(node_id="node", before={"a": 1}, after={"a": 2}), run=run
-    )
-    await runtime.finish_run(run)
+    run = await runtime.start_run(StartRunRequest())
+    with runtime.activate_run(run):
+        await runtime.record_state_delta(
+            StateDeltaInput(node_id="node", before={"a": 1}, after={"a": 2})
+        )
+    await runtime.finish_run(FinishRunRequest(run=run))
 
     records = await stored(runtime, run_id=run.run_id)
 
@@ -164,10 +173,10 @@ async def test_failed_start_is_not_collected_and_persisted_run_is_terminalized()
 
     store = FailStartedEventStore()
     runtime = make_runtime(failure_mode=FailureMode.STRICT)
-    runtime.register(ProvenanceStore, store)
+    runtime.register(store)
 
     with runtime.collect_runs() as runs, pytest.raises(XAIInstrumentationError):
-        await runtime.start_run()
+        await runtime.start_run(StartRunRequest())
 
     records = await stored(runtime, item_type=Execution)
     assert runs == []
@@ -186,14 +195,14 @@ async def test_failed_start_cleanup_write_is_reported(caplog: pytest.LogCaptureF
             await super().write(item)
 
     runtime = make_runtime(failure_mode=FailureMode.STRICT)
-    runtime.register(ProvenanceStore, FailStartupStore())
+    runtime.register(FailStartupStore())
 
     with (
         caplog.at_level(logging.WARNING),
         runtime.collect_runs() as runs,
         pytest.raises(XAIInstrumentationError),
     ):
-        await runtime.start_run()
+        await runtime.start_run(StartRunRequest())
 
     assert runs == []
     assert "could not persist failed startup state" in caplog.text
@@ -219,15 +228,19 @@ async def test_failed_terminal_write_keeps_run_and_store_running(
 
     store = FailTerminalExecutionStore()
     runtime = make_runtime(failure_mode=failure_mode)
-    runtime.register(ProvenanceStore, store)
-    run = await runtime.start_run()
+    runtime.register(store)
+    run = await runtime.start_run(StartRunRequest())
     store.fail_terminal = True
 
     if failure_mode is FailureMode.STRICT:
         with pytest.raises(XAIInstrumentationError):
-            await runtime.finish_run(run, pending_nodes=["node"] if interrupted else [])
+            await runtime.finish_run(
+                FinishRunRequest(run=run, pending_nodes=["node"] if interrupted else [])
+            )
     else:
-        await runtime.finish_run(run, pending_nodes=["node"] if interrupted else [])
+        await runtime.finish_run(
+            FinishRunRequest(run=run, pending_nodes=["node"] if interrupted else [])
+        )
 
     records = await stored(runtime, run_id=run.run_id, item_type=Execution)
     assert run.execution.status is ExecutionStatus.RUNNING
@@ -249,9 +262,9 @@ async def test_failed_and_cancelled_runs_record_an_exception(
     error, cancelled, status, exception_type, message
 ) -> None:
     runtime = make_runtime()
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
 
-    await runtime.finish_run(run, error, cancelled=cancelled)
+    await runtime.finish_run(FinishRunRequest(run=run, error=error, cancelled=cancelled))
 
     assert run.execution.status is status
     assert run.execution.exceptions[0].exception_type == exception_type
@@ -263,11 +276,13 @@ async def test_failed_and_cancelled_runs_record_an_exception(
 
 async def test_interrupted_runs_record_one_interaction_per_interrupt() -> None:
     runtime = make_runtime()
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     question = RunInterrupt(id="interrupt-1", value={"question": "approve?", "password": "hunter2"})
 
     await runtime.finish_run(
-        run, interrupts=[question, RunInterrupt(id="interrupt-2", value="raw")]
+        FinishRunRequest(
+            run=run, interrupts=[question, RunInterrupt(id="interrupt-2", value="raw")]
+        )
     )
 
     first, second = run.execution.human_interactions
@@ -280,10 +295,15 @@ async def test_interrupted_runs_record_one_interaction_per_interrupt() -> None:
 
 async def test_static_breakpoints_record_the_pending_nodes() -> None:
     runtime = make_runtime()
-    paused, failed = await runtime.start_run(), await runtime.start_run()
+    paused, failed = (
+        await runtime.start_run(StartRunRequest()),
+        await runtime.start_run(StartRunRequest()),
+    )
 
-    await runtime.finish_run(paused, pending_nodes=["tools"])
-    await runtime.finish_run(failed, ValueError("bad"), pending_nodes=["tools"])
+    await runtime.finish_run(FinishRunRequest(run=paused, pending_nodes=["tools"]))
+    await runtime.finish_run(
+        FinishRunRequest(run=failed, error=ValueError("bad"), pending_nodes=["tools"])
+    )
 
     (interaction,) = paused.execution.human_interactions
     assert paused.execution.status is ExecutionStatus.INTERRUPTED
@@ -293,14 +313,262 @@ async def test_static_breakpoints_record_the_pending_nodes() -> None:
     assert failed.execution.human_interactions == ()
 
 
+class FlakyObservability(ObservabilityProvider):
+    """Fails each matching event type the first ``failures`` times it is emitted."""
+
+    def __init__(self, *event_types: type, failures: int = 1) -> None:
+        self.event_types = event_types
+        self.failures = failures
+        self.attempts: list[Any] = []
+        self.delivered: list[Any] = []
+
+    async def emit(self, event: Any) -> None:
+        self.attempts.append(event)
+        if isinstance(event, self.event_types) and self.failures:
+            self.failures -= 1
+            raise OSError("collector unavailable")
+        self.delivered.append(event)
+
+
+class FlakyTerminalStore(InMemoryProvenanceStore):
+    """Fails the first ``failures`` writes of a terminal `Execution`."""
+
+    def __init__(self, failures: int = 1) -> None:
+        super().__init__()
+        self.failures = failures
+
+    async def write(self, item: Any) -> None:
+        if (
+            self.failures
+            and isinstance(item, Execution)
+            and item.status is not ExecutionStatus.RUNNING
+        ):
+            self.failures -= 1
+            raise OSError("terminal write unavailable")
+        await super().write(item)
+
+
+def strict_runtime(*providers: Any) -> XAIRuntime:
+    runtime = make_runtime(failure_mode=FailureMode.STRICT)
+    for provider in providers:
+        runtime.register(provider)
+    return runtime
+
+
+async def test_retrying_an_interrupted_run_never_duplicates_interactions_or_events() -> None:
+    observer = FlakyObservability(InterruptEvent)
+    runtime = strict_runtime(observer)
+    run = await runtime.start_run(StartRunRequest())
+    request = FinishRunRequest(
+        run=run, interrupts=[RunInterrupt(id="a", value=1), RunInterrupt(id="b", value=2)]
+    )
+
+    with pytest.raises(XAIInstrumentationError):
+        await runtime.finish_run(request)
+    assert run.execution.status is ExecutionStatus.RUNNING
+    await runtime.finish_run(request)
+    await runtime.finish_run(request)
+
+    interrupts = [event for event in observer.delivered if isinstance(event, InterruptEvent)]
+    assert run.execution.status is ExecutionStatus.INTERRUPTED
+    assert [i.request_reference for i in run.execution.human_interactions] == ["a", "b"]
+    assert [event.interaction.request_reference for event in interrupts] == ["a", "b"]
+    # The failed delivery is retried with the same event, not a new one.
+    assert observer.attempts[1].id == interrupts[0].id
+    assert len(await stored(runtime, item_type=InterruptEvent)) == 2
+    (final,) = await stored(runtime, item_type=Execution)
+    assert final.status is ExecutionStatus.INTERRUPTED
+    assert len(final.human_interactions) == 2
+
+
+async def test_retrying_a_static_breakpoint_after_a_failed_write_records_it_once() -> None:
+    runtime = strict_runtime(FlakyTerminalStore())
+    run = await runtime.start_run(StartRunRequest())
+    request = FinishRunRequest(run=run, pending_nodes=["tools"])
+
+    with pytest.raises(XAIInstrumentationError):
+        await runtime.finish_run(request)
+    assert run.execution.status is ExecutionStatus.RUNNING
+    await runtime.finish_run(request)
+
+    (interaction,) = run.execution.human_interactions
+    assert interaction.metadata == {"pending_nodes": ("tools",)}
+    assert run.execution.status is ExecutionStatus.INTERRUPTED
+    assert len(await stored(runtime, item_type=InterruptEvent)) == 1
+    (final,) = await stored(runtime, item_type=Execution)
+    assert final.status is ExecutionStatus.INTERRUPTED
+
+
+@pytest.mark.parametrize("error", [None, ValueError("bad")])
+async def test_a_failed_terminal_event_is_redelivered_once_without_changing_the_outcome(
+    error: Exception | None,
+) -> None:
+    observer = FlakyObservability(ExecutionCompletedEvent, ExecutionFailedEvent)
+    runtime = strict_runtime(observer)
+    run = await runtime.start_run(StartRunRequest())
+    request = FinishRunRequest(run=run, error=error)
+    status = ExecutionStatus.FAILED if error else ExecutionStatus.COMPLETED
+
+    with pytest.raises(XAIInstrumentationError):
+        await runtime.finish_run(request)
+    # The execution was stored before delivery failed, so the outcome is already final.
+    assert run.execution.status is status
+    await runtime.finish_run(request)
+    await runtime.finish_run(request)
+
+    terminal = [event for event in observer.delivered if event.event_type != "execution.started"]
+    assert len(terminal) == 1
+    assert terminal[0].id == observer.attempts[1].id
+    assert len(run.execution.exceptions) == (1 if error else 0)
+    records = await stored(runtime, run_id=run.run_id)
+    events = [getattr(item, "event_type", None) for item in records]
+    assert events == [None, "execution.started", terminal[0].event_type]
+
+
+async def test_a_failed_terminal_write_can_be_retried_in_fail_open_mode() -> None:
+    store = FlakyTerminalStore()
+    runtime = make_runtime(failure_mode=FailureMode.FAIL_OPEN)
+    runtime.register(store)
+    run = await runtime.start_run(StartRunRequest())
+
+    await runtime.finish_run(FinishRunRequest(run=run))
+    assert run.execution.status is ExecutionStatus.RUNNING
+    assert len(runtime.errors) == 1
+    await runtime.finish_run(FinishRunRequest(run=run))
+
+    assert run.execution.status is ExecutionStatus.COMPLETED
+    (final,) = await stored(runtime, item_type=Execution)
+    assert final.status is ExecutionStatus.COMPLETED
+    assert len(await stored(runtime, item_type=ExecutionCompletedEvent)) == 1
+
+
+async def test_concurrent_finish_calls_finish_the_run_once() -> None:
+    observer = RecordingObservability(delay=0.01)
+    runtime = make_runtime()
+    runtime.register(observer)
+    run = await runtime.start_run(StartRunRequest())
+    request = FinishRunRequest(run=run, interrupts=[RunInterrupt(id="a")])
+
+    await asyncio.gather(*(runtime.finish_run(request) for _ in range(5)))
+
+    assert [event.event_type for event in observer.events] == ["execution.started", "interrupt"]
+    assert len(run.execution.human_interactions) == 1
+
+
+async def test_finishing_with_a_different_outcome_is_rejected() -> None:
+    runtime = make_runtime()
+    run = await runtime.start_run(StartRunRequest())
+    await runtime.finish_run(FinishRunRequest(run=run))
+
+    with pytest.raises(ValueError, match="already finishing as completed"):
+        await runtime.finish_run(FinishRunRequest(run=run, error=ValueError("late")))
+    assert run.execution.status is ExecutionStatus.COMPLETED
+
+
+async def test_cancelled_finalization_can_be_resumed_without_duplicates() -> None:
+    class BlockingObservability(RecordingObservability):
+        def __init__(self) -> None:
+            super().__init__()
+            self.block = True
+            self.entered = asyncio.Event()
+
+        async def emit(self, event: Any) -> None:
+            if self.block and event.event_type == "execution.completed":
+                self.entered.set()
+                await asyncio.Event().wait()
+            await super().emit(event)
+
+    observer = BlockingObservability()
+    runtime = make_runtime()
+    runtime.register(observer)
+    run = await runtime.start_run(StartRunRequest())
+    request = FinishRunRequest(run=run)
+
+    task = asyncio.ensure_future(runtime.finish_run(request))
+    await observer.entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    observer.block = False
+    await runtime.finish_run(request)
+
+    assert run.execution.status is ExecutionStatus.COMPLETED
+    assert [event.event_type for event in observer.events] == [
+        "execution.started",
+        "execution.completed",
+    ]
+    assert len(await stored(runtime, item_type=ExecutionCompletedEvent)) == 1
+
+
+async def test_start_run_rejects_a_context_that_redaction_would_change() -> None:
+    runtime = make_runtime(redaction_patterns=(r"CUST-\d+",))
+    unsafe = runtime.context_from_config({"metadata": {"xai_tenant_id": "CUST-4242"}})
+
+    with pytest.raises(ValueError, match="unsafe identifier"):
+        await runtime.start_run(StartRunRequest(context=unsafe))
+    assert await stored(runtime) == []
+
+
+async def test_interrupts_dropped_by_the_capture_policy_leave_no_interaction() -> None:
+    class DropInterrupts(CapturePolicy):
+        async def evaluate(self, event: Any) -> PolicyDecision:
+            return policy(event.context, allowed=not isinstance(event, InterruptEvent))
+
+    runtime = make_runtime()
+    runtime.register(DropInterrupts())
+    run = await runtime.start_run(StartRunRequest())
+
+    await runtime.finish_run(FinishRunRequest(run=run, interrupts=[RunInterrupt(id="a")]))
+
+    assert run.execution.status is ExecutionStatus.INTERRUPTED
+    assert run.execution.human_interactions == ()
+    assert await stored(runtime, item_type=InterruptEvent) == []
+
+
+async def test_records_added_while_the_final_execution_is_stored_are_persisted() -> None:
+    class SlowTerminalStore(InMemoryProvenanceStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.writing = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def write(self, item: Any) -> None:
+            terminal = isinstance(item, Execution) and item.status is ExecutionStatus.COMPLETED
+            if terminal and not self.writing.is_set():
+                self.writing.set()
+                await self.release.wait()
+            await super().write(item)
+
+    store = SlowTerminalStore()
+    runtime = make_runtime()
+    runtime.register(store)
+    run = await runtime.start_run(StartRunRequest())
+
+    finishing = asyncio.ensure_future(runtime.finish_run(FinishRunRequest(run=run)))
+    await store.writing.wait()
+    with runtime.activate_run(run):
+        await runtime.record_human_interaction(
+            HumanInteractionInput(interaction_type="approval", actor_reference="reviewer")
+        )
+    store.release.set()
+    await finishing
+
+    (final,) = await stored(runtime, item_type=Execution)
+    assert final.status is ExecutionStatus.COMPLETED
+    assert [i.actor_reference for i in final.human_interactions] == ["reviewer"]
+
+
 async def test_continuation_links_the_resumed_run_but_never_itself() -> None:
     runtime = make_runtime()
-    first = await runtime.start_run()
+    first = await runtime.start_run(StartRunRequest())
     own_id = str(first.run_id)
 
-    resumed = await runtime.start_run(continuation_of=first.run_id)
+    resumed = await runtime.start_run(StartRunRequest(continuation_of=first.run_id))
     rerun = await runtime.start_run(
-        {"metadata": {"xai_run_id": own_id}}, continuation_of=first.run_id
+        StartRunRequest(
+            context=runtime.context_from_config({"metadata": {"xai_run_id": own_id}}),
+            continuation_of=first.run_id,
+        )
     )
 
     assert resumed.execution.continuation_of == first.run_id
@@ -317,17 +585,20 @@ async def test_records_made_after_a_run_finishes_keep_the_stored_execution_curre
             await super().write(item)
 
     store = CountingStore()
-    registry = Registry()
-    registry.register(ProvenanceStore, store)
-    runtime = XAIRuntime(registry=registry)
-    run = await runtime.start_run()
-    await runtime.record_tool(ToolExecutionInput(tool_name="search"), run=run)
-    await runtime.finish_run(run, interrupts=[RunInterrupt(id="i-1", value="approve?")])
+    runtime = make_runtime()
+    runtime.register(store)
+    run = await runtime.start_run(StartRunRequest())
+    with runtime.activate_run(run):
+        await runtime.record_tool(ToolExecutionInput(tool_name="search"))
+    await runtime.finish_run(
+        FinishRunRequest(run=run, interrupts=[RunInterrupt(id="i-1", value="approve?")])
+    )
 
     assert store.execution_writes == 2
-    approval = await runtime.record_human_interaction(
-        HumanInteractionInput(interaction_type="approval", actor_reference="lead"), run=run
-    )
+    with runtime.activate_run(run):
+        approval = await runtime.record_human_interaction(
+            HumanInteractionInput(interaction_type="approval", actor_reference="lead")
+        )
 
     assert store.execution_writes == 3
     (saved,) = await executions(runtime)
@@ -355,17 +626,17 @@ async def test_records_made_after_a_run_finishes_keep_the_stored_execution_curre
 )
 async def test_capture_modes_select_changes(mode, fields, expected) -> None:
     runtime = make_runtime(capture_state=mode, capture_fields=frozenset(fields))
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
 
-    transition = await runtime.record_state_delta(
-        StateDeltaInput(
-            node_id="node",
-            before={"changed": 1, "same": "x", "removed": 3, "password": "a"},
-            after={"changed": 2, "same": "x", "password": "b", "added": "new"},
-            metadata={"step": 1},
-        ),
-        run=run,
-    )
+    with runtime.activate_run(run):
+        transition = await runtime.record_state_delta(
+            StateDeltaInput(
+                node_id="node",
+                before={"changed": 1, "same": "x", "removed": 3, "password": "a"},
+                after={"changed": 2, "same": "x", "password": "b", "added": "new"},
+                metadata={"step": 1},
+            )
+        )
 
     assert transition is not None
     assert [(c.path, c.before, c.after) for c in transition.changes] == expected
@@ -375,20 +646,21 @@ async def test_capture_modes_select_changes(mode, fields, expected) -> None:
 
 async def test_no_transition_is_recorded_when_nothing_is_selected() -> None:
     runtime = make_runtime()
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
 
-    assert (
-        await runtime.record_state_delta(
-            StateDeltaInput(node_id="node", before={"a": 1}, after={"a": 1}), run=run
+    with runtime.activate_run(run):
+        assert (
+            await runtime.record_state_delta(
+                StateDeltaInput(node_id="node", before={"a": 1}, after={"a": 1})
+            )
+            is None
         )
-        is None
-    )
-    assert (
-        await runtime.record_state_delta(
-            StateDeltaInput(node_id="node", before=None, after=None), run=run
+        assert (
+            await runtime.record_state_delta(
+                StateDeltaInput(node_id="node", before=None, after=None)
+            )
+            is None
         )
-        is None
-    )
     assert (
         await make_runtime(capture_state="none").record_state_delta(
             StateDeltaInput(node_id="n", before={}, after={"a": 1})
@@ -413,18 +685,17 @@ async def test_unequal_raw_values_with_equal_captures_are_not_changes() -> None:
             return "Opaque()"
 
     runtime = make_runtime()
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
 
-    nan_change = await runtime.record_state_delta(
-        StateDeltaInput(
-            node_id="node", before={"value": float("nan")}, after={"value": float("nan")}
-        ),
-        run=run,
-    )
-    opaque_change = await runtime.record_state_delta(
-        StateDeltaInput(node_id="node", before={"value": Opaque()}, after={"value": Opaque()}),
-        run=run,
-    )
+    with runtime.activate_run(run):
+        nan_change = await runtime.record_state_delta(
+            StateDeltaInput(
+                node_id="node", before={"value": float("nan")}, after={"value": float("nan")}
+            )
+        )
+        opaque_change = await runtime.record_state_delta(
+            StateDeltaInput(node_id="node", before={"value": Opaque()}, after={"value": Opaque()})
+        )
 
     assert nan_change is None
     assert opaque_change is None
@@ -435,16 +706,18 @@ async def test_custom_capture_uses_the_callable_and_honors_failure_modes() -> No
         XAIRuntime(config=XAIConfig(capture_state=CaptureMode.CUSTOM))
 
     runtime = XAIRuntime(
-        config=XAIConfig(capture_state=CaptureMode.CUSTOM),
-        custom_state_capture=lambda before, after: {"score": after["score"]},
+        XAIConfig(
+            capture_state=CaptureMode.CUSTOM,
+            custom_state_capture=lambda before, after: {"score": after["score"]},
+        )
     )
-    run = await runtime.start_run()
-    transition = await runtime.record_state_delta(
-        StateDeltaInput(
-            node_id="n", before={"score": 1, "ssn": "x"}, after={"score": 2, "ssn": "y"}
-        ),
-        run=run,
-    )
+    run = await runtime.start_run(StartRunRequest())
+    with runtime.activate_run(run):
+        transition = await runtime.record_state_delta(
+            StateDeltaInput(
+                node_id="n", before={"score": 1, "ssn": "x"}, after={"score": 2, "ssn": "y"}
+            )
+        )
     assert transition is not None
     assert [(c.path, c.before, c.after) for c in transition.changes] == [("score", 1, 2)]
 
@@ -452,92 +725,89 @@ async def test_custom_capture_uses_the_callable_and_honors_failure_modes() -> No
         raise KeyError("missing")
 
     open_runtime = XAIRuntime(
-        config=XAIConfig(capture_state=CaptureMode.CUSTOM), custom_state_capture=broken
+        XAIConfig(capture_state=CaptureMode.CUSTOM, custom_state_capture=broken)
     )
-    open_run = await open_runtime.start_run()
-    assert (
-        await open_runtime.record_state_delta(
-            StateDeltaInput(node_id="n", before={}, after={}), run=open_run
+    open_run = await open_runtime.start_run(StartRunRequest())
+    with open_runtime.activate_run(open_run):
+        assert (
+            await open_runtime.record_state_delta(StateDeltaInput(node_id="n", before={}, after={}))
+            is None
         )
-        is None
-    )
     assert isinstance(open_runtime.errors[-1], KeyError)
 
     closed_runtime = XAIRuntime(
-        config=XAIConfig(capture_state=CaptureMode.CUSTOM, failure_mode=FailureMode.FAIL_CLOSED),
-        custom_state_capture=broken,
+        XAIConfig(
+            capture_state=CaptureMode.CUSTOM,
+            failure_mode=FailureMode.FAIL_CLOSED,
+            custom_state_capture=broken,
+        )
     )
-    closed_run = await closed_runtime.start_run()
-    with pytest.raises(XAIInstrumentationError, match="KeyError"):
-        await closed_runtime.record_state_delta(
-            StateDeltaInput(node_id="n", before={}, after={}), run=closed_run
-        )
+    closed_run = await closed_runtime.start_run(StartRunRequest())
+    with (
+        pytest.raises(XAIInstrumentationError, match="KeyError"),
+        closed_runtime.activate_run(closed_run),
+    ):
+        await closed_runtime.record_state_delta(StateDeltaInput(node_id="n", before={}, after={}))
 
-    closed_runtime.custom_state_capture = None
-    with pytest.raises(ValueError, match="custom_state_capture"):
-        await closed_runtime.record_state_delta(
-            StateDeltaInput(node_id="n", before={}, after={}), run=closed_run
-        )
+    with pytest.raises(ValidationError, match="custom_state_capture"):
+        XAIConfig(capture_state=CaptureMode.CUSTOM)
 
 
 async def test_recording_apis_build_canonical_artifacts() -> None:
     plugin = RecordingPlugin()
-    runtime = XAIRuntime(plugins=(plugin,))
-    run = await runtime.start_run()
+    runtime = runtime_with(plugin)
+    run = await runtime.start_run(StartRunRequest())
     started = datetime.now(UTC)
 
-    evidence = await runtime.record_evidence(
-        EvidenceInput(
-            evidence_type="tool_result",
-            summary="score",
-            content_reference="fraud://1",
-            source=SourceReferenceInput(source_id="fraud", source_type="service"),
-            confidence=0.9,
-            quality=0.8,
-            metadata={"token": "t"},
-        ),
-        run=run,
-    )
-    decision = await runtime.record_decision(
-        DecisionInput(
-            selected_action="HUMAN_REVIEW",
-            decision_type="routing",
-            candidate_actions=["AUTO", "HUMAN_REVIEW"],
-            evidence_ids=[evidence.id],
-            provenance_ids=[evidence.id],
-            factors=[DecisionFactorInput(name="risk", value=0.9)],
-            policy_references=["policy-7"],
-            confidence=0.8,
-            uncertainty=0.1,
-        ),
-        run=run,
-    )
-    tool = await runtime.record_tool(
-        ToolExecutionInput(tool_name="search", status=ToolStatus.TIMED_OUT, latency_ms=3), run=run
-    )
-    retrieval = await runtime.record_retrieval(
-        RetrievalInput(
-            retriever_id="docs",
-            documents=[RetrievedDocumentInput(document_id="d1")],
-            reranker="bm25",
-        ),
-        run=run,
-    )
-    memory = await runtime.record_memory(
-        MemoryInput(memory_id="m1", operation=MemoryOperation.READ, namespace="users"), run=run
-    )
-    link = await runtime.record_provenance(
-        ProvenanceInput(source_id="raw", target_id=evidence.id, relation="DERIVED_FROM"), run=run
-    )
-    node = await runtime.record_node(
-        NodeExecutionInput(
-            node_id="node", status=ExecutionStatus.COMPLETED, started_at=started, attempt=2
-        ),
-        run=run,
-    )
-    interaction = await runtime.record_human_interaction(
-        HumanInteractionInput(interaction_type="approval", actor_reference="reviewer-1"), run=run
-    )
+    with runtime.activate_run(run):
+        evidence = await runtime.record_evidence(
+            EvidenceInput(
+                evidence_type="tool_result",
+                summary="score",
+                content_reference="fraud://1",
+                source=SourceReferenceInput(source_id="fraud", source_type="service"),
+                confidence=0.9,
+                quality=0.8,
+                metadata={"token": "t"},
+            )
+        )
+        decision = await runtime.record_decision(
+            DecisionInput(
+                selected_action="HUMAN_REVIEW",
+                decision_type="routing",
+                candidate_actions=["AUTO", "HUMAN_REVIEW"],
+                evidence_ids=[evidence.id],
+                provenance_ids=[evidence.id],
+                factors=[DecisionFactorInput(name="risk", value=0.9)],
+                policy_references=["policy-7"],
+                confidence=0.8,
+                uncertainty=0.1,
+            )
+        )
+        tool = await runtime.record_tool(
+            ToolExecutionInput(tool_name="search", status=ToolStatus.TIMED_OUT, latency_ms=3)
+        )
+        retrieval = await runtime.record_retrieval(
+            RetrievalInput(
+                retriever_id="docs",
+                documents=[RetrievedDocumentInput(document_id="d1")],
+                reranker="bm25",
+            )
+        )
+        memory = await runtime.record_memory(
+            MemoryInput(memory_id="m1", operation=MemoryOperation.READ, namespace="users")
+        )
+        link = await runtime.record_provenance(
+            ProvenanceInput(source_id="raw", target_id=evidence.id, relation="DERIVED_FROM")
+        )
+        node = await runtime.record_node(
+            NodeExecutionInput(
+                node_id="node", status=ExecutionStatus.COMPLETED, started_at=started, attempt=2
+            )
+        )
+        interaction = await runtime.record_human_interaction(
+            HumanInteractionInput(interaction_type="approval", actor_reference="reviewer-1")
+        )
 
     assert evidence.quality == 0.8
     assert evidence.metadata == {"token": REDACTED}
@@ -554,44 +824,42 @@ async def test_recording_apis_build_canonical_artifacts() -> None:
     assert node.attempt == 2
     assert run.execution.human_interactions == (interaction,)
     store = runtime.registry.require(ProvenanceStore)
-    assert await store.get(str(link.id), context=link.context) == link
+    assert await store.get(RecordLookup(entity_id=str(link.id), context=link.context)) == link
     assert len(await stored(runtime, item_type=NodeExecutionEvent)) == 1
 
 
 async def test_nested_values_supplied_by_the_caller_are_redacted() -> None:
     runtime = make_runtime()
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
 
-    evidence = await runtime.record_evidence(
-        EvidenceInput(
-            evidence_type="tool_result",
-            source=SourceReferenceInput(
-                source_id="crm", source_type="api", metadata={"authorization": "Bearer x"}
-            ),
-        ),
-        run=run,
-    )
-    decision = await runtime.record_decision(
-        DecisionInput(
-            selected_action="ESCALATE",
-            factors=[
-                DecisionFactorInput(name="api_key", value="sk-live"),
-                DecisionFactorInput(
-                    name="limits", value={"token": "t", "max": 3}, metadata={"dsn": "pg"}
+    with runtime.activate_run(run):
+        evidence = await runtime.record_evidence(
+            EvidenceInput(
+                evidence_type="tool_result",
+                source=SourceReferenceInput(
+                    source_id="crm", source_type="api", metadata={"authorization": "Bearer x"}
                 ),
-            ],
-        ),
-        run=run,
-    )
-    retrieval = await runtime.record_retrieval(
-        RetrievalInput(
-            retriever_id="kb",
-            documents=[
-                RetrievedDocumentInput(document_id="d1", metadata={"cookie": "c", "lang": "en"})
-            ],
-        ),
-        run=run,
-    )
+            )
+        )
+        decision = await runtime.record_decision(
+            DecisionInput(
+                selected_action="ESCALATE",
+                factors=[
+                    DecisionFactorInput(name="api_key", value="sk-live"),
+                    DecisionFactorInput(
+                        name="limits", value={"token": "t", "max": 3}, metadata={"dsn": "pg"}
+                    ),
+                ],
+            )
+        )
+        retrieval = await runtime.record_retrieval(
+            RetrievalInput(
+                retriever_id="kb",
+                documents=[
+                    RetrievedDocumentInput(document_id="d1", metadata={"cookie": "c", "lang": "en"})
+                ],
+            )
+        )
 
     assert evidence.source is not None
     assert evidence.source.metadata == {"authorization": REDACTED}
@@ -617,27 +885,28 @@ async def test_recording_requires_a_run() -> None:
 
 async def test_record_artifact_validates_the_run() -> None:
     runtime = make_runtime()
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     own = policy(run.execution.context)
     foreign = policy(execution().context)
 
-    captured = await runtime.record_artifact(own, run=run)
+    captured = await runtime.record_artifact(own)
     assert captured == own
     assert captured is not own
     assert run.artifacts == (captured,)
-    with pytest.raises(ValueError, match="does not match"):
-        await runtime.record_artifact(foreign, run=run)
+    with pytest.raises(ValueError, match="does not belong to a live run"):
+        await runtime.record_artifact(foreign)
 
 
 async def test_record_artifact_rejects_records_that_have_their_own_recorders() -> None:
     plugin = RecordingPlugin()
-    runtime = XAIRuntime(plugins=(plugin,))
-    run = await runtime.start_run()
-    genuine = await runtime.record_evidence(EvidenceInput(evidence_type="rule"), run=run)
-    decision = await runtime.record_decision(DecisionInput(selected_action="review"), run=run)
-    memory = await runtime.record_memory(
-        MemoryInput(memory_id="m", operation=MemoryOperation.READ), run=run
-    )
+    runtime = runtime_with(plugin)
+    run = await runtime.start_run(StartRunRequest())
+    with runtime.activate_run(run):
+        genuine = await runtime.record_evidence(EvidenceInput(evidence_type="rule"))
+        decision = await runtime.record_decision(DecisionInput(selected_action="review"))
+        memory = await runtime.record_memory(
+            MemoryInput(memory_id="m", operation=MemoryOperation.READ)
+        )
     recorded = run.artifacts
 
     # Caller-built copies would bypass the runtime-owned ID, timestamp, and context.
@@ -647,7 +916,7 @@ async def test_record_artifact_rejects_records_that_have_their_own_recorders() -
         memory.model_copy(update={"memory_id": "forged"}),
     ):
         with pytest.raises(TypeError, match="record_\\* methods"):
-            await runtime.record_artifact(forged, run=run)  # pyrefly: ignore[bad-argument-type]
+            await runtime.record_artifact(forged)  # pyrefly: ignore[bad-argument-type]
 
     assert run.artifacts == recorded
     assert [item.summary for item in run.evidence if item.id == genuine.id] == [None]
@@ -656,8 +925,8 @@ async def test_record_artifact_rejects_records_that_have_their_own_recorders() -
 
 async def test_external_artifacts_are_copied_sanitized_and_scoped_to_the_full_run() -> None:
     plugin = RecordingPlugin()
-    runtime = XAIRuntime(plugins=(plugin,))
-    run = await runtime.start_run()
+    runtime = runtime_with(plugin)
+    run = await runtime.start_run(StartRunRequest())
     original = AttributionResult(
         context=run.execution.context,
         subject_id="decision",
@@ -673,7 +942,7 @@ async def test_external_artifacts_are_copied_sanitized_and_scoped_to_the_full_ru
         metadata={"nested": [{"password": "NESTED_SECRET_123"}]},
     )
 
-    captured = await runtime.record_artifact(original, run=run)
+    captured = await runtime.record_artifact(original)
 
     assert captured is not original
     assert "FACTOR_SECRET_123" not in captured.model_dump_json()
@@ -685,14 +954,14 @@ async def test_external_artifacts_are_copied_sanitized_and_scoped_to_the_full_ru
         foreign = original.model_copy(
             update={"context": original.context.model_copy(update={field: "another"})}
         )
-        with pytest.raises(ValueError, match="context"):
-            await runtime.record_artifact(foreign, run=run)
+        with pytest.raises(ValueError, match="does not belong to a live run"):
+            await runtime.record_artifact(foreign)
 
 
 async def test_runtime_plugin_dispatch_enforces_ownership_and_configured_redaction() -> None:
     plugin = RecordingPlugin()
-    runtime = XAIRuntime(config=XAIConfig(redaction_patterns=(r"CUST-\d+",)), plugins=(plugin,))
-    run = await runtime.start_run()
+    runtime = runtime_with(plugin, config=XAIConfig(redaction_patterns=(r"CUST-\d+",)))
+    run = await runtime.start_run(StartRunRequest())
     original = Evidence(
         evidence_type="rule", context=run.execution.context, summary="Account CUST-98321"
     )
@@ -722,8 +991,8 @@ async def test_runtime_plugin_dispatch_rejects_work_once_shutdown_begins() -> No
             await super().flush()
 
     plugin = BlockingFlushPlugin()
-    runtime = XAIRuntime(plugins=(plugin,))
-    run = await runtime.start_run()
+    runtime = runtime_with(plugin)
+    run = await runtime.start_run(StartRunRequest())
     closing = asyncio.create_task(runtime.close())
     await plugin.started.wait()
     try:
@@ -764,9 +1033,9 @@ async def test_spawned_plugin_task_cannot_reuse_an_expired_runtime_operation() -
             await super().flush()
 
     plugin = SpawningPlugin()
-    runtime = XAIRuntime(plugins=(plugin,))
-    run = await runtime.start_run()
-    await runtime.record_artifact(policy(run.execution.context), run=run)
+    runtime = runtime_with(plugin)
+    run = await runtime.start_run(StartRunRequest())
+    await runtime.record_artifact(policy(run.execution.context))
     assert plugin.dispatch is not None
     closing = asyncio.create_task(runtime.close())
     await plugin.flushing.wait()
@@ -796,9 +1065,9 @@ async def test_spawned_task_can_close_runtime_after_parent_operation_finishes() 
             await super().record(artifact)
 
     plugin = SpawningPlugin()
-    runtime = XAIRuntime(plugins=(plugin,))
-    run = await runtime.start_run()
-    await runtime.record_artifact(policy(run.execution.context), run=run)
+    runtime = runtime_with(plugin)
+    run = await runtime.start_run(StartRunRequest())
+    await runtime.record_artifact(policy(run.execution.context))
     assert plugin.close_task is not None
     plugin.go.set()
     await plugin.close_task
@@ -810,12 +1079,12 @@ async def test_plugin_cannot_close_runtime_during_its_provider_call() -> None:
         async def record(self, artifact) -> None:
             await runtime.close()
 
-    runtime = XAIRuntime(config=XAIConfig(failure_mode="fail_closed"), plugins=(ReentrantPlugin(),))
-    run = await runtime.start_run()
+    runtime = runtime_with(ReentrantPlugin(), config=XAIConfig(failure_mode="fail_closed"))
+    run = await runtime.start_run(StartRunRequest())
 
     with pytest.raises(XAIInstrumentationError) as error:
         await asyncio.wait_for(
-            runtime.record_artifact(policy(run.execution.context), run=run),
+            runtime.record_artifact(policy(run.execution.context)),
             timeout=1,
         )
     assert isinstance(error.value.__cause__, RuntimeError)
@@ -824,14 +1093,16 @@ async def test_plugin_cannot_close_runtime_during_its_provider_call() -> None:
 
 async def test_free_text_capture_and_exception_messages_are_sanitized() -> None:
     plugin = RecordingPlugin()
-    runtime = XAIRuntime(plugins=(plugin,))
-    run = await runtime.start_run()
+    runtime = runtime_with(plugin)
+    run = await runtime.start_run(StartRunRequest())
 
-    evidence = await runtime.record_evidence(
-        EvidenceInput(evidence_type="rule", summary="Authorization: Bearer CAPTURE_SECRET_123"),
-        run=run,
+    with runtime.activate_run(run):
+        evidence = await runtime.record_evidence(
+            EvidenceInput(evidence_type="rule", summary="Authorization: Bearer CAPTURE_SECRET_123")
+        )
+    await runtime.finish_run(
+        FinishRunRequest(run=run, error=ValueError("password=EXCEPTION_SECRET_123"))
     )
-    await runtime.finish_run(run, ValueError("password=EXCEPTION_SECRET_123"))
 
     assert "CAPTURE_SECRET_123" not in evidence.model_dump_json()
     assert "CAPTURE_SECRET_123" not in plugin.artifacts[0].model_dump_json()
@@ -850,17 +1121,18 @@ async def test_capture_policy_can_drop_events() -> None:
 
     runtime = make_runtime()
     observer = RecordingObservability()
-    runtime.register(CapturePolicy, DenyTransitions())
-    runtime.register(ObservabilityProvider, observer)
-    run = await runtime.start_run()
+    runtime.register(DenyTransitions())
+    runtime.register(observer)
+    run = await runtime.start_run(StartRunRequest())
 
-    assert (
-        await runtime.record_state_delta(
-            StateDeltaInput(node_id="n", before={"a": 1}, after={"a": 2}), run=run
+    with runtime.activate_run(run):
+        assert (
+            await runtime.record_state_delta(
+                StateDeltaInput(node_id="n", before={"a": 1}, after={"a": 2})
+            )
+            is not None
         )
-        is not None
-    )
-    await runtime.finish_run(run)
+    await runtime.finish_run(FinishRunRequest(run=run))
 
     assert run.execution.state_transitions == ()
     assert (await executions(runtime))[0].state_transitions == ()
@@ -877,10 +1149,11 @@ async def test_events_whose_capture_policy_fails_are_not_captured() -> None:
             raise RuntimeError("policy backend unavailable")
 
     runtime = make_runtime()
-    runtime.register(CapturePolicy, BrokenPolicy())
-    run = await runtime.start_run()
+    runtime.register(BrokenPolicy())
+    run = await runtime.start_run(StartRunRequest())
 
-    await runtime.record_tool(ToolExecutionInput(tool_name="search"), run=run)
+    with runtime.activate_run(run):
+        await runtime.record_tool(ToolExecutionInput(tool_name="search"))
 
     assert run.execution.tools == ()
     assert await stored(runtime, item_type=ToolExecutionEvent) == []
@@ -891,11 +1164,11 @@ async def test_fail_open_records_errors_without_interrupting(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     runtime = make_runtime()
-    runtime.register(ProvenanceStore, FailingStore())
+    runtime.register(FailingStore())
 
     with caplog.at_level(logging.WARNING, logger="agxai"):
-        run = await runtime.start_run()
-        await runtime.finish_run(run)
+        run = await runtime.start_run(StartRunRequest())
+        await runtime.finish_run(FinishRunRequest(run=run))
 
     assert run.execution.status is ExecutionStatus.RUNNING
     assert len(runtime.errors) == 3
@@ -909,10 +1182,10 @@ async def test_fail_open_records_errors_without_interrupting(
 
 async def test_fail_closed_raises_without_also_logging(caplog: pytest.LogCaptureFixture) -> None:
     runtime = make_runtime(failure_mode=FailureMode.FAIL_CLOSED)
-    runtime.register(ProvenanceStore, FailingStore())
+    runtime.register(FailingStore())
 
     with caplog.at_level(logging.DEBUG, logger="agxai"), pytest.raises(XAIInstrumentationError):
-        await runtime.start_run()
+        await runtime.start_run(StartRunRequest())
 
     assert len(runtime.errors) == 1
     assert [record for record in caplog.records if record.name.startswith("agxai")] == []
@@ -926,23 +1199,24 @@ def test_the_package_logger_has_a_null_handler() -> None:
 
 async def test_error_history_is_bounded() -> None:
     runtime = make_runtime()
-    runtime.register(ProvenanceStore, FailingStore())
-    run = await runtime.start_run()
+    runtime.register(FailingStore())
+    run = await runtime.start_run(StartRunRequest())
 
     for _ in range(120):
-        await runtime.record_provenance(
-            ProvenanceInput(source_id="a", target_id="b", relation="r"), run=run
-        )
+        with runtime.activate_run(run):
+            await runtime.record_provenance(
+                ProvenanceInput(source_id="a", target_id="b", relation="r")
+            )
 
     assert len(runtime.errors) == 100
 
 
 async def test_fail_closed_raises_with_the_cause() -> None:
     runtime = make_runtime(failure_mode="fail_closed")
-    runtime.register(ProvenanceStore, FailingStore(ConnectionError("db down")))
+    runtime.register(FailingStore(ConnectionError("db down")))
 
     with pytest.raises(XAIInstrumentationError, match="ConnectionError: db down") as raised:
-        await runtime.start_run()
+        await runtime.start_run(StartRunRequest())
 
     assert isinstance(raised.value.__cause__, ConnectionError)
     assert runtime.errors == (raised.value.__cause__,)
@@ -952,10 +1226,10 @@ async def test_fail_open_logs_do_not_contain_provider_credentials(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     runtime = make_runtime()
-    runtime.register(ProvenanceStore, FailingStore(OSError("password=LOG_SECRET_843")))
+    runtime.register(FailingStore(OSError("password=LOG_SECRET_843")))
 
     with caplog.at_level(logging.WARNING, logger="agxai"):
-        await runtime.start_run()
+        await runtime.start_run(StartRunRequest())
 
     assert "LOG_SECRET_843" not in caplog.text
     assert REDACTED in caplog.text
@@ -963,36 +1237,40 @@ async def test_fail_open_logs_do_not_contain_provider_credentials(
 
 async def test_strict_mode_requires_sinks_and_plugins() -> None:
     runtime = make_runtime(failure_mode="strict")
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
 
-    with pytest.raises(XAIInstrumentationError, match="plugin"):
-        await runtime.record_evidence(EvidenceInput(evidence_type="rule"), run=run)
+    with pytest.raises(XAIInstrumentationError, match="plugin"), runtime.activate_run(run):
+        await runtime.record_evidence(EvidenceInput(evidence_type="rule"))
     assert run.artifacts == ()
 
     runtime.plugins.add(RecordingPlugin())
-    assert await runtime.record_evidence(EvidenceInput(evidence_type="rule"), run=run)
+    with runtime.activate_run(run):
+        assert await runtime.record_evidence(EvidenceInput(evidence_type="rule"))
 
     runtime.registry.remove(ProvenanceStore)
-    with pytest.raises(XAIInstrumentationError, match="provenance store"):
-        await runtime.record_provenance(
-            ProvenanceInput(source_id="a", target_id="b", relation="r"), run=run
-        )
-    runtime.register(ObservabilityProvider, RecordingObservability())
-    with pytest.raises(XAIInstrumentationError, match="provenance store"):
-        await runtime.record_provenance(
-            ProvenanceInput(source_id="a", target_id="b", relation="r"), run=run
-        )
+    with (
+        pytest.raises(XAIInstrumentationError, match="provenance store"),
+        runtime.activate_run(run),
+    ):
+        await runtime.record_provenance(ProvenanceInput(source_id="a", target_id="b", relation="r"))
+    runtime.register(RecordingObservability())
+    with (
+        pytest.raises(XAIInstrumentationError, match="provenance store"),
+        runtime.activate_run(run),
+    ):
+        await runtime.record_provenance(ProvenanceInput(source_id="a", target_id="b", relation="r"))
     runtime.registry.remove(ObservabilityProvider)
-    with pytest.raises(XAIInstrumentationError, match="provenance store"):
-        await runtime.record_provenance(
-            ProvenanceInput(source_id="a", target_id="b", relation="r"), run=run
-        )
+    with (
+        pytest.raises(XAIInstrumentationError, match="provenance store"),
+        runtime.activate_run(run),
+    ):
+        await runtime.record_provenance(ProvenanceInput(source_id="a", target_id="b", relation="r"))
 
     lenient = make_runtime()
     lenient.registry.remove(ProvenanceStore)
     lenient.registry.remove(ObservabilityProvider)
     lenient.registry.remove(CapturePolicy)
-    assert await lenient.start_run()
+    assert await lenient.start_run(StartRunRequest())
 
 
 async def test_explain_assembles_attribution_policy_and_engine_output() -> None:
@@ -1015,7 +1293,7 @@ async def test_explain_reuses_supplied_attribution() -> None:
             calls.append("attribute")
             raise AssertionError("must not be called")
 
-    runtime.register(AttributionEngine, CountingAttribution())
+    runtime.register(CountingAttribution())
     context_ = explanation_context()
     attribution = await XAIRuntime().attribute(context_)
 
@@ -1031,11 +1309,11 @@ async def test_custom_llm_engine_receives_only_disclosable_context() -> None:
     captured: list[str] = []
 
     class Restricted(PolicyProvider):
-        async def evaluate(self, context, action):
+        async def evaluate(self, context):
             return PolicyDecision(
                 context=context.execution.context,
                 policy_id="restricted",
-                action=action,
+                action=PolicyAction.EXPOSE,
                 allowed=True,
                 audience=context.audience,
                 denied_fields={
@@ -1056,8 +1334,8 @@ async def test_custom_llm_engine_receives_only_disclosable_context() -> None:
             captured.append(context.model_dump_json())
             return await StructuredExplanationEngine().explain(context)
 
-    runtime.register(PolicyProvider, Restricted())
-    runtime.register(ExplanationEngine, CustomLLM())
+    runtime.register(Restricted())
+    runtime.register(CustomLLM())
     result = await runtime.explain(original)
 
     assert captured == []
@@ -1076,7 +1354,7 @@ async def test_related_withholding_skips_attribution_provider() -> None:
             calls += 1
             raise AssertionError("attribution must not run when related fields are withheld")
 
-    runtime.register(AttributionEngine, CountingAttribution())
+    runtime.register(CountingAttribution())
     context_ = explanation_context(
         policies=[
             PolicyDecision(
@@ -1113,7 +1391,7 @@ async def test_external_explanation_context_uses_runtime_redaction_before_llm(
     runtime = make_runtime(
         llm_explanation_enabled=True, redaction_patterns=(r"CUST-\d+", "selected_action")
     )
-    runtime.register(ExplanationEngine, LLMExplanationEngine(RunnableLambda(respond), enabled=True))
+    runtime.register(LLMExplanationEngine(model=RunnableLambda(respond), enabled=True))
     original = explanation_context()
     assert original.decision is not None
     original = evolve(
@@ -1151,11 +1429,11 @@ async def test_custom_engine_cannot_return_withheld_text() -> None:
     original = explanation_context()
 
     class Restricted(PolicyProvider):
-        async def evaluate(self, context, action):
+        async def evaluate(self, context):
             return PolicyDecision(
                 context=context.execution.context,
                 policy_id="restricted",
-                action=action,
+                action=PolicyAction.EXPOSE,
                 allowed=True,
                 denied_fields={"selected_action"},
             )
@@ -1168,8 +1446,8 @@ async def test_custom_engine_cannot_return_withheld_text() -> None:
                 summary="HUMAN_REVIEW",
             )
 
-    runtime.register(PolicyProvider, Restricted())
-    runtime.register(ExplanationEngine, Malicious())
+    runtime.register(Restricted())
+    runtime.register(Malicious())
     result = await runtime.explain(original)
     assert result.summary == "Explanation withheld by policy."
 
@@ -1180,19 +1458,19 @@ async def test_explain_rejects_mismatched_policy_decisions(mismatch: str) -> Non
     original = explanation_context(audience="end_user")
 
     class WrongScope(PolicyProvider):
-        async def evaluate(self, context, action):
+        async def evaluate(self, context):
             policy_context = context.execution.context.model_copy(
                 update={"tenant_id": "other"} if mismatch == "tenant" else {}
             )
             return PolicyDecision(
                 context=policy_context,
                 policy_id="wrong",
-                action=PolicyAction.CAPTURE if mismatch == "action" else action,
+                action=PolicyAction.CAPTURE if mismatch == "action" else PolicyAction.EXPOSE,
                 allowed=True,
                 audience="developer" if mismatch == "audience" else context.audience,
             )
 
-    runtime.register(PolicyProvider, WrongScope())
+    runtime.register(WrongScope())
     with pytest.raises(XAIInstrumentationError, match="policy"):
         await runtime.explain(original)
 
@@ -1202,12 +1480,12 @@ async def test_llm_gate_fails_fast_before_any_policy_or_model_work() -> None:
     evaluated: list[str] = []
 
     class RecordingPolicy(PolicyProvider):
-        async def evaluate(self, context, action):
-            evaluated.append(action)
+        async def evaluate(self, context):
+            evaluated.append(context.audience)
             raise AssertionError("must not be called")
 
-    runtime.register(PolicyProvider, RecordingPolicy())
-    runtime.register(ExplanationEngine, LLMExplanationEngine(enabled=True))
+    runtime.register(RecordingPolicy())
+    runtime.register(LLMExplanationEngine(enabled=True))
 
     with pytest.raises(XAIInstrumentationError, match="disabled in XAIConfig"):
         await runtime.explain(explanation_context())
@@ -1221,22 +1499,20 @@ async def test_explain_never_returns_an_unfiltered_or_partial_explanation(
 ) -> None:
     runtime = make_runtime(failure_mode=mode)
 
-    class Broken(PolicyProvider, AttributionEngine, ExplanationEngine):
-        async def evaluate(self, context, action):
+    class BrokenPolicy(PolicyProvider):
+        async def evaluate(self, context):
             raise ConnectionError("policy service down")
 
+    class BrokenAttribution(AttributionEngine):
         async def attribute(self, context):
             raise ConnectionError("attribution down")
 
+    class BrokenEngine(ExplanationEngine):
         async def explain(self, context):
             raise ConnectionError("engine down")
 
-    capability = {
-        "policy": PolicyProvider,
-        "attribution": AttributionEngine,
-        "engine": ExplanationEngine,
-    }[failing]
-    runtime.register(capability, Broken())
+    broken = {"policy": BrokenPolicy, "attribution": BrokenAttribution, "engine": BrokenEngine}
+    runtime.register(broken[failing]())
 
     with pytest.raises(XAIInstrumentationError):
         await runtime.explain(explanation_context())
@@ -1245,29 +1521,27 @@ async def test_explain_never_returns_an_unfiltered_or_partial_explanation(
 
 async def test_explain_decision_uses_the_run_and_its_referenced_evidence() -> None:
     runtime = make_runtime()
-    run = await runtime.start_run()
-    used = await runtime.record_evidence(
-        EvidenceInput(evidence_type="tool_result", summary="used"), run=run
-    )
-    await runtime.record_evidence(
-        EvidenceInput(evidence_type="tool_result", summary="unrelated"), run=run
-    )
-    decision = await runtime.record_decision(
-        DecisionInput(
-            selected_action="APPROVE",
-            decision_type="approval",
-            factors=[DecisionFactorInput(name="score", value=1, evidence_ids=[used.id])],
-        ),
-        run=run,
-    )
-    unreferenced = await runtime.record_decision(DecisionInput(selected_action="ESCALATE"), run=run)
+    run = await runtime.start_run(StartRunRequest())
+    with runtime.activate_run(run):
+        used = await runtime.record_evidence(
+            EvidenceInput(evidence_type="tool_result", summary="used")
+        )
+        await runtime.record_evidence(
+            EvidenceInput(evidence_type="tool_result", summary="unrelated")
+        )
+        decision = await runtime.record_decision(
+            DecisionInput(
+                selected_action="APPROVE",
+                decision_type="approval",
+                factors=[DecisionFactorInput(name="score", value=1, evidence_ids=[used.id])],
+            )
+        )
+        unreferenced = await runtime.record_decision(DecisionInput(selected_action="ESCALATE"))
 
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=decision.id, audience="end_user"), run=run
+        ExplanationRequest(decision_id=decision.id, audience="end_user")
     )
-    fallback = await runtime.explain_decision(
-        ExplanationRequest(decision_id=unreferenced.id), run=run
-    )
+    fallback = await runtime.explain_decision(ExplanationRequest(decision_id=unreferenced.id))
 
     assert explanation.audience == "end_user"
     assert explanation.summary == "The approval decision selected 'APPROVE'."
@@ -1277,29 +1551,29 @@ async def test_explain_decision_uses_the_run_and_its_referenced_evidence() -> No
     ]
     assert len([c for c in fallback.contributing_factors if c.factor_type == "tool_result"]) == 2
 
-    other = await runtime.start_run()
-    with pytest.raises(ValueError, match="does not belong"):
-        await runtime.explain_decision(ExplanationRequest(decision_id=decision.id), run=other)
+    stranger = make_runtime()
+    with pytest.raises(ValueError, match="not recorded in a live run"):
+        await stranger.explain_decision(ExplanationRequest(decision_id=decision.id))
 
 
 async def test_runtime_rejects_foreign_and_forged_runs_and_snapshot_changes() -> None:
     plugin = RecordingPlugin()
     owner = make_runtime()
-    other = XAIRuntime(application_id="app", tenant_id="tenant", plugins=(plugin,))
-    run = await owner.start_run()
+    other = runtime_with(plugin)
+    run = await owner.start_run(StartRunRequest())
     artifact = policy(run.execution.context)
 
-    with pytest.raises(ValueError, match="owned"):
-        await other.record_artifact(artifact, run=run)
-    with pytest.raises(ValueError, match="owned"):
-        await owner.record_artifact(artifact, run=Run(run.execution))
+    with pytest.raises(ValueError, match="does not belong to a live run"):
+        await other.record_artifact(artifact)
+    with pytest.raises(ValueError, match="owned"), owner.activate_run(Run(run.execution)):
+        await owner.record_evidence(EvidenceInput(evidence_type="rule"))
 
     snapshot = run.execution
     with pytest.raises(ValidationError, match="frozen"):
         snapshot.context.tenant_id = "other"  # pyrefly: ignore[read-only]
     with pytest.raises(ValidationError, match="frozen"):
         snapshot.status = ExecutionStatus.FAILED  # pyrefly: ignore[read-only]
-    recorded = await owner.record_artifact(artifact, run=run)
+    recorded = await owner.record_artifact(artifact)
 
     assert run.execution.context.tenant_id == "tenant"
     assert run.execution.status is ExecutionStatus.RUNNING
@@ -1311,12 +1585,14 @@ async def test_collect_runs_follows_the_context() -> None:
     runtime, other = make_runtime(), make_runtime()
 
     with runtime.collect_runs() as outer:
-        first = await runtime.start_run()
+        first = await runtime.start_run(StartRunRequest())
         with runtime.collect_runs() as inner:
-            nested = await runtime.start_run()
-        spawned = await asyncio.gather(runtime.start_run(), runtime.start_run())
-        await other.start_run()
-    after = await runtime.start_run()
+            nested = await runtime.start_run(StartRunRequest())
+        spawned = await asyncio.gather(
+            runtime.start_run(StartRunRequest()), runtime.start_run(StartRunRequest())
+        )
+        await other.start_run(StartRunRequest())
+    after = await runtime.start_run(StartRunRequest())
 
     assert inner == [nested]
     assert outer == [first, *spawned]
@@ -1326,8 +1602,8 @@ async def test_collect_runs_follows_the_context() -> None:
 async def test_close_is_idempotent_attempts_every_step_and_rejects_new_runs() -> None:
     observer = RecordingObservability(fail=True)
     plugin = RecordingPlugin(fail=True)
-    runtime = XAIRuntime(config=XAIConfig(failure_mode="fail_closed"), plugins=(plugin,))
-    runtime.register(ObservabilityProvider, observer)
+    runtime = runtime_with(plugin, config=XAIConfig(failure_mode="fail_closed"))
+    runtime.register(observer)
 
     with pytest.raises(XAIInstrumentationError, match="ConnectionError"):
         await runtime.close()
@@ -1337,13 +1613,13 @@ async def test_close_is_idempotent_attempts_every_step_and_rejects_new_runs() ->
     assert plugin.log == ["plugin.flush", "plugin.close"]
     assert len(runtime.errors) == 4
     with pytest.raises(RuntimeError, match="closed"):
-        await runtime.start_run()
+        await runtime.start_run(StartRunRequest())
 
 
 async def test_flush_reaches_observability_and_plugins() -> None:
     observer, plugin = RecordingObservability(), RecordingPlugin()
-    runtime = XAIRuntime(plugins=(plugin,))
-    runtime.register(ObservabilityProvider, observer)
+    runtime = runtime_with(plugin)
+    runtime.register(observer)
 
     await runtime.flush()
     await runtime.close()
@@ -1356,8 +1632,8 @@ async def test_flush_reaches_observability_and_plugins() -> None:
 
 async def test_flush_attempts_plugins_when_observer_fails() -> None:
     observer, plugin = RecordingObservability(fail=True), RecordingPlugin()
-    runtime = XAIRuntime(config=XAIConfig(failure_mode="fail_closed"), plugins=(plugin,))
-    runtime.register(ObservabilityProvider, observer)
+    runtime = runtime_with(plugin, config=XAIConfig(failure_mode="fail_closed"))
+    runtime.register(observer)
 
     with pytest.raises(XAIInstrumentationError, match="ConnectionError"):
         await runtime.flush()
@@ -1368,8 +1644,8 @@ async def test_flush_attempts_plugins_when_observer_fails() -> None:
 
 async def test_flush_preserves_failures_from_observer_and_plugins() -> None:
     observer, plugin = RecordingObservability(fail=True), RecordingPlugin(fail=True)
-    runtime = XAIRuntime(config=XAIConfig(failure_mode="fail_closed"), plugins=(plugin,))
-    runtime.register(ObservabilityProvider, observer)
+    runtime = runtime_with(plugin, config=XAIConfig(failure_mode="fail_closed"))
+    runtime.register(observer)
 
     with pytest.raises(XAIInstrumentationError) as error:
         await runtime.flush()
@@ -1395,8 +1671,8 @@ async def test_concurrent_close_waits_for_inflight_emission_and_rejects_new_work
 
     observer = BlockingObserver()
     runtime = make_runtime()
-    runtime.register(ObservabilityProvider, observer)
-    start = asyncio.create_task(runtime.start_run())
+    runtime.register(observer)
+    start = asyncio.create_task(runtime.start_run(StartRunRequest()))
     await observer.started.wait()
     closers = [asyncio.create_task(runtime.close()) for _ in range(3)]
     await asyncio.sleep(0.01)
@@ -1404,15 +1680,15 @@ async def test_concurrent_close_waits_for_inflight_emission_and_rejects_new_work
     try:
         assert observer.closed == 0
         with pytest.raises(RuntimeError, match="closed"):
-            await runtime.start_run()
+            await runtime.start_run(StartRunRequest())
     finally:
         observer.release.set()
     run = await start
     await asyncio.gather(*closers)
 
     assert observer.flushed == observer.closed == 1
-    with pytest.raises(RuntimeError, match="closed"):
-        await runtime.record_evidence(EvidenceInput(evidence_type="rule"), run=run)
+    with pytest.raises(RuntimeError, match="closed"), runtime.activate_run(run):
+        await runtime.record_evidence(EvidenceInput(evidence_type="rule"))
 
 
 async def test_repeated_close_cancellation_still_finishes_cleanup() -> None:
@@ -1428,7 +1704,7 @@ async def test_repeated_close_cancellation_still_finishes_cleanup() -> None:
             await super().close()
 
     plugin = BlockingPlugin()
-    runtime = XAIRuntime(plugins=(plugin,))
+    runtime = runtime_with(plugin)
     closing = asyncio.create_task(runtime.close())
     await plugin.started.wait()
     closing.cancel()
@@ -1458,8 +1734,8 @@ async def test_cancelled_runtime_close_reports_failure_and_finishes_all_cleanup(
             raise ConnectionError("close failed")
 
     observer, plugin = BlockingFailure(), RecordingPlugin()
-    runtime = XAIRuntime(config=XAIConfig(failure_mode="fail_closed"), plugins=(plugin,))
-    runtime.register(ObservabilityProvider, observer)
+    runtime = runtime_with(plugin, config=XAIConfig(failure_mode="fail_closed"))
+    runtime.register(observer)
     owner = asyncio.create_task(runtime.close())
     await observer.started.wait()
     waiter = asyncio.create_task(runtime.close())
@@ -1489,8 +1765,10 @@ async def test_close_drains_operations_and_coordinates_across_event_loops() -> N
 
     observer = BlockingObserver()
     runtime = make_runtime()
-    runtime.register(ObservabilityProvider, observer)
-    operation = asyncio.create_task(asyncio.to_thread(lambda: asyncio.run(runtime.start_run())))
+    runtime.register(observer)
+    operation = asyncio.create_task(
+        asyncio.to_thread(lambda: asyncio.run(runtime.start_run(StartRunRequest())))
+    )
     assert await asyncio.to_thread(started.wait, 2)
     first = asyncio.create_task(runtime.close())
     second = asyncio.create_task(asyncio.to_thread(lambda: asyncio.run(runtime.close())))
@@ -1520,19 +1798,20 @@ async def test_lifecycle_calls_skip_unregistered_capabilities() -> None:
 async def test_slow_operations_time_out_and_concurrency_is_bounded() -> None:
     observer = RecordingObservability(delay=0.2)
     runtime = make_runtime(operation_timeout_seconds=0.05)
-    runtime.register(ObservabilityProvider, observer)
+    runtime.register(observer)
 
-    await runtime.start_run()
+    await runtime.start_run(StartRunRequest())
 
     assert isinstance(runtime.errors[-1], TimeoutError)
 
     bounded = make_runtime(max_concurrency=1, operation_timeout_seconds=0.05)
-    bounded_run = await bounded.start_run()
+    bounded_run = await bounded.start_run(StartRunRequest())
     await bounded._slots.acquire()
     try:
-        await bounded.record_provenance(
-            ProvenanceInput(source_id="a", target_id="b", relation="r"), run=bounded_run
-        )
+        with bounded.activate_run(bounded_run):
+            await bounded.record_provenance(
+                ProvenanceInput(source_id="a", target_id="b", relation="r")
+            )
     finally:
         bounded._slots.release()
     assert any("instrumentation slot" in str(error) for error in bounded.errors)
@@ -1545,8 +1824,8 @@ async def test_cancellation_is_never_swallowed() -> None:
             await asyncio.sleep(10)
 
     runtime = make_runtime()
-    runtime.register(ObservabilityProvider, Hanging())
-    task = asyncio.ensure_future(runtime.start_run())
+    runtime.register(Hanging())
+    task = asyncio.ensure_future(runtime.start_run(StartRunRequest()))
     await asyncio.sleep(0.05)
     task.cancel()
 
@@ -1761,12 +2040,13 @@ async def test_loop_stopping_after_grant_does_not_strand_or_duplicate_slot(
 )
 async def test_delta_capture_records_exactly_the_changed_keys(before, update) -> None:
     runtime = make_runtime()
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     after = {**before, **update}
 
-    transition = await runtime.record_state_delta(
-        StateDeltaInput(node_id="node", before=before, after=after), run=run
-    )
+    with runtime.activate_run(run):
+        transition = await runtime.record_state_delta(
+            StateDeltaInput(node_id="node", before=before, after=after)
+        )
 
     changed = {key for key in after if before.get(key) != after[key]}
     recorded = set() if transition is None else {change.path for change in transition.changes}
@@ -1791,21 +2071,21 @@ async def test_event_sequences_stay_contiguous_under_concurrent_recording(
     async_records: int, thread_records: int
 ) -> None:
     runtime = make_runtime()
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
 
     def record_in_thread(index: int) -> None:
-        runtime.run_sync(
-            runtime.record_tool(ToolExecutionInput(tool_name=f"thread-{index}"), run=run)
-        )
+        with runtime.activate_run(run):
+            runtime.run_sync(runtime.record_tool(ToolExecutionInput(tool_name=f"thread-{index}")))
 
-    await asyncio.gather(
-        *(
-            runtime.record_tool(ToolExecutionInput(tool_name=f"task-{index}"), run=run)
-            for index in range(async_records)
-        ),
-        *(asyncio.to_thread(record_in_thread, index) for index in range(thread_records)),
-    )
-    await runtime.finish_run(run)
+    with runtime.activate_run(run):
+        await asyncio.gather(
+            *(
+                runtime.record_tool(ToolExecutionInput(tool_name=f"task-{index}"))
+                for index in range(async_records)
+            ),
+            *(asyncio.to_thread(record_in_thread, index) for index in range(thread_records)),
+        )
+    await runtime.finish_run(FinishRunRequest(run=run))
 
     events = [
         item for item in await stored(runtime, run_id=run.run_id) if hasattr(item, "sequence")
@@ -1822,12 +2102,13 @@ states = st.dictionaries(keys, st.integers(0, 3), max_size=5)
 @given(before=states, update=states, fields=st.frozensets(keys, max_size=5))
 async def test_selective_capture_records_only_changed_named_fields(before, update, fields) -> None:
     runtime = make_runtime(capture_state=CaptureMode.SELECTIVE, capture_fields=fields)
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     after = {**before, **update}
 
-    transition = await runtime.record_state_delta(
-        StateDeltaInput(node_id="node", before=before, after=after), run=run
-    )
+    with runtime.activate_run(run):
+        transition = await runtime.record_state_delta(
+            StateDeltaInput(node_id="node", before=before, after=after)
+        )
 
     expected = {
         key for key in after if key in fields and key != "token" and before.get(key) != after[key]
@@ -1843,14 +2124,13 @@ async def test_custom_capture_records_what_the_selector_returns_when_it_changed(
     def select(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any]:
         return {key: new.get(key, -1) for key in chosen}
 
-    runtime = XAIRuntime(
-        config=XAIConfig(capture_state=CaptureMode.CUSTOM), custom_state_capture=select
-    )
-    run = await runtime.start_run()
+    runtime = XAIRuntime(XAIConfig(capture_state=CaptureMode.CUSTOM, custom_state_capture=select))
+    run = await runtime.start_run(StartRunRequest())
 
-    transition = await runtime.record_state_delta(
-        StateDeltaInput(node_id="node", before=before, after=after), run=run
-    )
+    with runtime.activate_run(run):
+        transition = await runtime.record_state_delta(
+            StateDeltaInput(node_id="node", before=before, after=after)
+        )
 
     selected = select(before, after)
     expected = {
@@ -1881,14 +2161,18 @@ async def test_a_grant_delivered_to_a_finished_waiter_returns_the_slot() -> None
 
 async def test_unrepresentable_exception_messages_are_refused() -> None:
     runtime = make_runtime()
-    run = await runtime.start_run()
-    sanitize = runtime._sanitize_value
-    runtime._sanitize_value = lambda value: (  # pyrefly: ignore[bad-assignment]
-        {"raw": "unexpected"} if isinstance(value, BaseException) else sanitize(value)
-    )
+    run = await runtime.start_run(StartRunRequest())
+
+    class Unrepresentable(Redactor):
+        def value(self, value: object) -> Any:
+            return (
+                {"raw": "unexpected"} if isinstance(value, BaseException) else super().value(value)
+            )
+
+    runtime._redactor = Unrepresentable()
 
     with pytest.raises(ValueError, match="could not be sanitized"):
-        await runtime.finish_run(run, ValueError("boom"))
+        await runtime.finish_run(FinishRunRequest(run=run, error=ValueError("boom")))
 
 
 @pytest.mark.parametrize("plugin_fails", [False, True])
@@ -1901,8 +2185,8 @@ async def test_close_finishes_cleanup_and_reports_failures_when_a_step_is_cancel
             raise asyncio.CancelledError
 
     observer, plugin = CancellingObserver(), RecordingPlugin(fail=plugin_fails)
-    runtime = XAIRuntime(config=XAIConfig(failure_mode="fail_closed"), plugins=(plugin,))
-    runtime.register(ObservabilityProvider, observer)
+    runtime = runtime_with(plugin, config=XAIConfig(failure_mode="fail_closed"))
+    runtime.register(observer)
 
     with pytest.raises(asyncio.CancelledError):
         await runtime.close()
@@ -1916,27 +2200,27 @@ async def test_close_finishes_cleanup_and_reports_failures_when_a_step_is_cancel
 async def test_strict_mode_accepts_events_delivered_to_an_observer_without_a_store() -> None:
     observer = RecordingObservability()
     runtime = make_runtime(failure_mode="strict")
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     runtime.registry.remove(ProvenanceStore)
-    runtime.register(ObservabilityProvider, observer)
+    runtime.register(observer)
 
-    await runtime.record_node(
-        NodeExecutionInput(
-            node_id="node", status=ExecutionStatus.COMPLETED, started_at=datetime.now(UTC)
-        ),
-        run=run,
-    )
+    with runtime.activate_run(run):
+        await runtime.record_node(
+            NodeExecutionInput(
+                node_id="node", status=ExecutionStatus.COMPLETED, started_at=datetime.now(UTC)
+            )
+        )
 
     assert [type(event) for event in observer.events] == [NodeExecutionEvent]
 
 
 async def test_record_artifact_rejects_unsupported_models() -> None:
     plugin = RecordingPlugin()
-    runtime = XAIRuntime(plugins=(plugin,))
-    run = await runtime.start_run()
+    runtime = runtime_with(plugin)
+    run = await runtime.start_run(StartRunRequest())
 
     with pytest.raises(TypeError, match="AttributionResult, Explanation, or PolicyDecision"):
-        await runtime.record_artifact(run.execution, run=run)  # pyrefly: ignore[bad-argument-type]
+        await runtime.record_artifact(run.execution)  # pyrefly: ignore[bad-argument-type]
 
     assert plugin.artifacts == []
     assert run.artifacts == ()
@@ -1944,16 +2228,16 @@ async def test_record_artifact_rejects_unsupported_models() -> None:
 
 async def test_record_artifact_rejects_scopes_altered_by_redaction() -> None:
     plugin = RecordingPlugin()
-    runtime = XAIRuntime(
-        config=XAIConfig(redaction_patterns=(r"CUST-\d+",)),
-        application_id="app",
-        tenant_id="CUST-4242",
-        plugins=(plugin,),
+    runtime = runtime_with(
+        plugin,
+        config=XAIConfig(
+            redaction_patterns=(r"CUST-\d+",), application_id="app", tenant_id="CUST-4242"
+        ),
     )
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
 
     with pytest.raises(ValueError, match="unsafe identifier"):
-        await runtime.record_artifact(policy(run.execution.context), run=run)
+        await runtime.record_artifact(policy(run.execution.context))
 
     assert plugin.artifacts == []
 
@@ -1970,18 +2254,18 @@ async def test_runtime_withhold_related_policy_survives_sanitization() -> None:
     runtime = make_runtime(redaction_patterns=(r"withhold_related",))
 
     class Related(PolicyProvider):
-        async def evaluate(self, context, action):
+        async def evaluate(self, context):
             return PolicyDecision(
                 context=context.execution.context,
                 policy_id="related",
-                action=action,
+                action=PolicyAction.EXPOSE,
                 allowed=True,
                 audience=context.audience,
                 denied_fields={"selected_action"},
                 withhold_related=True,
             )
 
-    runtime.register(PolicyProvider, Related())
+    runtime.register(Related())
     result = await runtime.explain(explanation_context(audience="end_user"))
 
     rendered = result.model_dump_json()
@@ -1992,25 +2276,25 @@ async def test_runtime_withhold_related_policy_survives_sanitization() -> None:
 
 async def test_recorded_records_are_immutable_and_shared_by_run_views() -> None:
     plugin = RecordingPlugin()
-    runtime = XAIRuntime(plugins=(plugin,))
-    run = await runtime.start_run()
-    evidence = await runtime.record_evidence(
-        EvidenceInput(evidence_type="rule", summary="kept", metadata={"tags": ["a"]}), run=run
-    )
-    decision = await runtime.record_decision(
-        DecisionInput(
-            selected_action="REVIEW",
-            candidate_actions=["REVIEW", "APPROVE"],
-            evidence_ids=[evidence.id],
-            factors=[DecisionFactorInput(name="score", value={"raw": [1]})],
-        ),
-        run=run,
-    )
-    tool = await runtime.record_tool(ToolExecutionInput(tool_name="search"), run=run)
-    memory = await runtime.record_memory(
-        MemoryInput(memory_id="m", operation=MemoryOperation.READ), run=run
-    )
-    recorded = await runtime.record_artifact(policy(run.execution.context), run=run)
+    runtime = runtime_with(plugin)
+    run = await runtime.start_run(StartRunRequest())
+    with runtime.activate_run(run):
+        evidence = await runtime.record_evidence(
+            EvidenceInput(evidence_type="rule", summary="kept", metadata={"tags": ["a"]})
+        )
+        decision = await runtime.record_decision(
+            DecisionInput(
+                selected_action="REVIEW",
+                candidate_actions=["REVIEW", "APPROVE"],
+                evidence_ids=[evidence.id],
+                factors=[DecisionFactorInput(name="score", value={"raw": [1]})],
+            )
+        )
+        tool = await runtime.record_tool(ToolExecutionInput(tool_name="search"))
+        memory = await runtime.record_memory(
+            MemoryInput(memory_id="m", operation=MemoryOperation.READ)
+        )
+    recorded = await runtime.record_artifact(policy(run.execution.context))
 
     for record, field in (
         (evidence, "summary"),
@@ -2041,44 +2325,44 @@ async def test_recorded_records_are_immutable_and_shared_by_run_views() -> None:
     assert list(run.artifacts) == plugin.artifacts
     assert run.execution is run.execution
     before = run.execution
-    await runtime.record_tool(ToolExecutionInput(tool_name="lookup"), run=run)
+    with runtime.activate_run(run):
+        await runtime.record_tool(ToolExecutionInput(tool_name="lookup"))
     assert run.execution is not before
     assert [item.tool_name for item in before.tools] == ["search"]
     assert [item.tool_name for item in run.execution.tools] == ["search", "lookup"]
     assert run.execution.tools[0] is tool
-    explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=decision.id), run=run
-    )
+    explanation = await runtime.explain_decision(ExplanationRequest(decision_id=decision.id))
     assert "'REVIEW'" in explanation.summary
     await runtime.close()
 
 
 async def test_run_record_views_are_cached_until_a_record_of_that_kind_arrives() -> None:
     runtime = XAIRuntime()
-    run = await runtime.start_run()
-    evidence = await runtime.record_evidence(
-        EvidenceInput(evidence_type="rule", summary="kept"), run=run
-    )
+    run = await runtime.start_run(StartRunRequest())
+    with runtime.activate_run(run):
+        evidence = await runtime.record_evidence(
+            EvidenceInput(evidence_type="rule", summary="kept")
+        )
     views = (run.artifacts, run.evidence, run.decisions)
     assert run.artifacts is views[0]
     assert run.evidence is views[1]
     assert run.decisions is views[2]
     assert run.decisions == ()
 
-    decision = await runtime.record_decision(DecisionInput(selected_action="REVIEW"), run=run)
+    with runtime.activate_run(run):
+        decision = await runtime.record_decision(DecisionInput(selected_action="REVIEW"))
     assert run.evidence is views[1]
     assert run.artifacts is not views[0]
     assert run.artifacts == (evidence, decision)
     assert run.decisions == (decision,)
     assert run.decisions is run.decisions
 
-    more = await runtime.record_evidence(
-        EvidenceInput(evidence_type="rule", summary="more"), run=run
-    )
+    with runtime.activate_run(run):
+        more = await runtime.record_evidence(EvidenceInput(evidence_type="rule", summary="more"))
     decisions = run.decisions
     assert run.evidence == (evidence, more)
     assert run.decisions is decisions
-    await runtime.record_artifact(policy(run.execution.context), run=run)
+    await runtime.record_artifact(policy(run.execution.context))
     assert run.evidence[-1] is more
     assert run.decisions is decisions
     assert len(run.artifacts) == 4
@@ -2087,7 +2371,7 @@ async def test_run_record_views_are_cached_until_a_record_of_that_kind_arrives()
 
 async def test_run_views_stay_consistent_while_records_arrive_from_another_thread() -> None:
     runtime = XAIRuntime()
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     stop = threading.Event()
     seen: list[list[tuple[Evidence, ...]]] = [[], []]
 
@@ -2101,9 +2385,10 @@ async def test_run_views_stay_consistent_while_records_arrive_from_another_threa
         reader.start()
     try:
         for index in range(200):
-            await runtime.record_evidence(
-                EvidenceInput(evidence_type="rule", summary=str(index)), run=run
-            )
+            with runtime.activate_run(run):
+                await runtime.record_evidence(
+                    EvidenceInput(evidence_type="rule", summary=str(index))
+                )
             await asyncio.sleep(0)
     finally:
         stop.set()
@@ -2132,17 +2417,19 @@ async def test_records_the_capture_policy_drops_leave_the_run_unchanged() -> Non
             )
 
     runtime = make_runtime()
-    runtime.register(CapturePolicy, DenyTools())
-    run = await runtime.start_run()
-    evidence = await runtime.record_evidence(EvidenceInput(evidence_type="rule"), run=run)
+    runtime.register(DenyTools())
+    run = await runtime.start_run(StartRunRequest())
+    with runtime.activate_run(run):
+        evidence = await runtime.record_evidence(EvidenceInput(evidence_type="rule"))
     execution, artifacts, kept = run.execution, run.artifacts, run.evidence
 
-    await runtime.record_tool(ToolExecutionInput(tool_name="search"), run=run)
+    with runtime.activate_run(run):
+        await runtime.record_tool(ToolExecutionInput(tool_name="search"))
 
     assert run.execution is execution
     assert run.artifacts is artifacts
     assert run.evidence is kept == (evidence,)
-    await runtime.finish_run(run)
+    await runtime.finish_run(FinishRunRequest(run=run))
     assert (await executions(runtime))[0].tools == ()
     assert execution.tools == ()
     await runtime.close()
@@ -2150,13 +2437,14 @@ async def test_records_the_capture_policy_drops_leave_the_run_unchanged() -> Non
 
 async def test_explain_decision_requires_a_decision_recorded_in_the_run() -> None:
     runtime = make_runtime()
-    run = await runtime.start_run()
-    await runtime.record_decision(DecisionInput(selected_action="REVIEW"), run=run)
-    evidence = await runtime.record_evidence(EvidenceInput(evidence_type="rule"), run=run)
+    run = await runtime.start_run(StartRunRequest())
+    with runtime.activate_run(run):
+        await runtime.record_decision(DecisionInput(selected_action="REVIEW"))
+        evidence = await runtime.record_evidence(EvidenceInput(evidence_type="rule"))
 
     for unknown in (uuid4(), evidence.id):
-        with pytest.raises(ValueError, match="does not belong"):
-            await runtime.explain_decision(ExplanationRequest(decision_id=unknown), run=run)
+        with pytest.raises(ValueError, match="not recorded in a live run"):
+            await runtime.explain_decision(ExplanationRequest(decision_id=unknown))
     await runtime.close()
 
 
@@ -2167,15 +2455,14 @@ async def test_custom_state_capture_receives_read_only_sanitized_json() -> None:
         seen.append((before, after))
         return {"items": after["items"]}
 
-    runtime = XAIRuntime(
-        config=XAIConfig(capture_state=CaptureMode.CUSTOM), custom_state_capture=select
-    )
-    run = await runtime.start_run()
+    runtime = XAIRuntime(XAIConfig(capture_state=CaptureMode.CUSTOM, custom_state_capture=select))
+    run = await runtime.start_run(StartRunRequest())
     after = {"items": [1, {"k": "v"}], "api_key": "secret", "object": object()}
 
-    transition = await runtime.record_state_delta(
-        StateDeltaInput(node_id="n", before={"items": []}, after=after), run=run
-    )
+    with runtime.activate_run(run):
+        transition = await runtime.record_state_delta(
+            StateDeltaInput(node_id="n", before={"items": []}, after=after)
+        )
 
     before_seen, after_seen = seen[0]
     assert after_seen == {

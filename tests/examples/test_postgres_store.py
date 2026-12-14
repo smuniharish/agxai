@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from agxai import Execution, ProvenanceLink, ProvenanceStore
+from agxai import Execution, LineageQuery, ProvenanceLink, ProvenanceStore, RecordLookup
 from agxai.core import ExecutionStartedEvent, XAIEvent
 from agxai.storage import StoreFilter
 from examples import postgres_store as postgres_module
@@ -122,7 +122,7 @@ async def test_get_is_scoped_decodes_by_record_type_and_detects_ambiguity() -> N
     scope = record.context
     pool = FakePool([row(record)])
     store = PostgresProvenanceStore("unused", pool=pool)
-    assert await store.get(str(record.id), context=scope) == record
+    assert await store.get(RecordLookup(entity_id=str(record.id), context=scope)) == record
     sql, params = pool.statements[0]
     assert "WHERE application_id = %s AND tenant_id = %s AND run_id = %s" in sql
     assert params == ("app", "tenant", scope.run_id, str(record.id))
@@ -130,17 +130,17 @@ async def test_get_is_scoped_decodes_by_record_type_and_detects_ambiguity() -> N
     text_payload = PostgresProvenanceStore(
         "unused", pool=FakePool([("Execution", json.dumps(record.model_dump(mode="json")))])
     )
-    assert await text_payload.get(str(record.id), context=scope) == record
+    assert await text_payload.get(RecordLookup(entity_id=str(record.id), context=scope)) == record
 
     empty = PostgresProvenanceStore("unused", pool=FakePool())
-    assert await empty.get("missing", context=scope) is None
+    assert await empty.get(RecordLookup(entity_id="missing", context=scope)) is None
     with pytest.raises(LookupError, match="ambiguous"):
         await PostgresProvenanceStore("unused", pool=FakePool([row(record)] * 2)).get(
-            "x", context=scope
+            RecordLookup(entity_id="x", context=scope)
         )
     with pytest.raises(ValueError, match="unsupported record type"):
         await PostgresProvenanceStore("unused", pool=FakePool([("Unknown", {})])).get(
-            "x", context=scope
+            RecordLookup(entity_id="x", context=scope)
         )
 
 
@@ -194,12 +194,12 @@ async def test_link_queries_and_lineage() -> None:
     pool = FakePool([(upstream.model_dump(mode="json"),)])
     store = PostgresProvenanceStore("unused", pool=pool)
 
-    assert await store.parents("b", context=ctx) == (upstream,)
-    assert await store.children("a", context=ctx) == (upstream,)
+    assert await store.parents(RecordLookup(entity_id="b", context=ctx)) == (upstream,)
+    assert await store.children(RecordLookup(entity_id="a", context=ctx)) == (upstream,)
 
     payload = json.dumps(upstream.model_dump(mode="json"))
     pool.responder = lambda params: [(payload,)] if params[4] == "b" else []
-    assert await store.lineage("b", context=ctx, max_depth=3) == (upstream,)
+    assert await store.lineage(LineageQuery(entity_id="b", context=ctx, max_depth=3)) == (upstream,)
     assert [(params or ())[3:] for _, params in pool.statements] == [
         ("target_id", "b"),
         ("source_id", "a"),
@@ -207,7 +207,7 @@ async def test_link_queries_and_lineage() -> None:
         ("target_id", "a"),
     ]
     with pytest.raises(ValueError, match="max_depth"):
-        await store.lineage("b", context=ctx, max_depth=0)
+        await store.lineage(LineageQuery(entity_id="b", context=ctx, max_depth=0))
 
 
 async def test_only_owned_pools_are_closed() -> None:

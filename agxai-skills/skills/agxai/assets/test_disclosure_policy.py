@@ -24,9 +24,11 @@ from agxai import (
     Explanation,
     ExplanationContext,
     ExplanationRequest,
+    FinishRunRequest,
     PolicyAction,
     PolicyDecision,
     PolicyProvider,
+    StartRunRequest,
     XAIInstrumentationError,
     XAIRuntime,
 )
@@ -38,12 +40,12 @@ SECRET_SCORE = 0.9173
 class CustomerSafePolicy(PolicyProvider):
     """End users see the outcome and reasons; other audiences see everything."""
 
-    async def evaluate(self, context: ExplanationContext, action: PolicyAction) -> PolicyDecision:
+    async def evaluate(self, context: ExplanationContext) -> PolicyDecision:
         end_user = context.audience == Audience.END_USER
         return PolicyDecision(
             context=context.execution.context,
             policy_id="customer-safe",
-            action=action,
+            action=PolicyAction.EXPOSE,
             allowed=True,
             audience=context.audience,
             denied_fields={"contributing_factors", "supporting_evidence"} if end_user else set(),
@@ -55,7 +57,7 @@ class CustomerSafePolicy(PolicyProvider):
 class UnavailablePolicy(PolicyProvider):
     """A policy service that is down."""
 
-    async def evaluate(self, context: ExplanationContext, action: PolicyAction) -> PolicyDecision:
+    async def evaluate(self, context: ExplanationContext) -> PolicyDecision:
         raise ConnectionError("policy service unavailable")
 
 
@@ -64,34 +66,33 @@ def explain(audience: Audience | str, policy: PolicyProvider) -> Explanation:
 
     async def scenario() -> Explanation:
         runtime = XAIRuntime()
-        runtime.register(PolicyProvider, policy)
-        run = await runtime.start_run()
-        evidence = await runtime.record_evidence(
-            EvidenceInput(
-                evidence_type=EvidenceType.TOOL_RESULT,
-                summary=f"Fraud model scored the transaction {SECRET_SCORE}.",
-                confidence=0.97,
-            ),
-            run=run,
-        )
-        decision = await runtime.record_decision(
-            DecisionInput(
-                selected_action="HUMAN_REVIEW",
-                decision_type=DecisionType.ROUTING,
-                candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
-                evidence_ids=[evidence.id],
-                factors=[
-                    DecisionFactorInput(
-                        name="fraud_risk_score", value=SECRET_SCORE, evidence_ids=[evidence.id]
-                    )
-                ],
-            ),
-            run=run,
-        )
-        await runtime.finish_run(run)
+        runtime.register(policy)
+        run = await runtime.start_run(StartRunRequest())
+        with runtime.activate_run(run):
+            evidence = await runtime.record_evidence(
+                EvidenceInput(
+                    evidence_type=EvidenceType.TOOL_RESULT,
+                    summary=f"Fraud model scored the transaction {SECRET_SCORE}.",
+                    confidence=0.97,
+                )
+            )
+            decision = await runtime.record_decision(
+                DecisionInput(
+                    selected_action="HUMAN_REVIEW",
+                    decision_type=DecisionType.ROUTING,
+                    candidate_actions=["AUTO_APPROVE", "HUMAN_REVIEW"],
+                    evidence_ids=[evidence.id],
+                    factors=[
+                        DecisionFactorInput(
+                            name="fraud_risk_score", value=SECRET_SCORE, evidence_ids=[evidence.id]
+                        )
+                    ],
+                )
+            )
+        await runtime.finish_run(FinishRunRequest(run=run))
         try:
             return await runtime.explain_decision(
-                ExplanationRequest(decision_id=decision.id, audience=audience), run=run
+                ExplanationRequest(decision_id=decision.id, audience=audience)
             )
         finally:
             await runtime.close()

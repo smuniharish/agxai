@@ -26,12 +26,11 @@ class BlockFrameworks(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, BlockFrameworks())
 import agxai
-from agxai.core import RunInterrupt
 from agxai.core.inputs import DecisionInput, EvidenceInput, ExplanationRequest
 
 async def main():
     runtime = agxai.XAIRuntime()
-    run = await runtime.start_run()
+    run = await runtime.start_run(agxai.StartRunRequest())
     with runtime.activate_run(run):
         evidence = await runtime.record_evidence(
             EvidenceInput(evidence_type='rule', summary='Amount exceeds limit')
@@ -39,10 +38,8 @@ async def main():
         decision = await runtime.record_decision(
             DecisionInput(selected_action='review', evidence_ids=[evidence.id])
         )
-    await runtime.finish_run(run)
-    explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=decision.id), run=run
-    )
+    await runtime.finish_run(agxai.FinishRunRequest(run=run))
+    explanation = await runtime.explain_decision(ExplanationRequest(decision_id=decision.id))
     assert explanation.supporting_evidence
     try:
         runtime.instrument(object())

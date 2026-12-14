@@ -26,12 +26,13 @@ with runtime.collect_runs() as runs:
 paused, resumed = runs
 assert resumed.execution.continuation_of == paused.run_id
 
-await runtime.record_human_interaction(
-    HumanInteractionInput(
-        interaction_type=HumanInteractionType.APPROVAL, actor_reference="reviewer:ana"
-    ),
-    run=resumed,
-)
+with runtime.activate_run(resumed):
+    await runtime.record_human_interaction(
+        HumanInteractionInput(
+            interaction_type=HumanInteractionType.APPROVAL,
+            actor_reference="reviewer:ana",
+        )
+    )
 ```
 
 - The paused run has an `interrupt` interaction with the payload in
@@ -48,5 +49,5 @@ await runtime.record_human_interaction(
 - Do not also call `record_checkpoint` for these graphs; each checkpoint would
   be recorded twice. It is for runs you manage yourself, or for
   `XAIConfig(capture_checkpoints=False)`.
-- Record approvals made outside the graph with `record_human_interaction`,
-  passing `run=`; it works even after the run finished.
+- Record approvals made outside the graph with `record_human_interaction`
+  inside `with runtime.activate_run(run):`; it works even after the run finished.

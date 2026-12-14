@@ -18,7 +18,7 @@ score = await runtime.record_evidence(
 
 `record_evidence` returns the record, whose `id` you pass to a
 [decision](decisions.md). Inside an instrumented call it is added to the current
-run. Elsewhere, pass `run=` explicitly.
+run. Elsewhere, make the run current with `with runtime.activate_run(run):`.
 
 ## Fields
 

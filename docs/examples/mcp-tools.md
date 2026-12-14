@@ -23,7 +23,7 @@ client = MultiServerMCPClient(
 )
 tools = await client.get_tools()
 
-runtime = XAIRuntime(graph_id="mcp-browser-agent")
+runtime = XAIRuntime(XAIConfig(graph_id="mcp-browser-agent"))
 agent = create_agent(chat_model(), tools)
 with runtime.collect_runs() as runs:
     result = await runtime.instrument(agent).ainvoke(

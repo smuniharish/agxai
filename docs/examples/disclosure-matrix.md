@@ -22,12 +22,12 @@ RESTRICTED = frozenset({Audience.BUSINESS, Audience.END_USER})
 
 
 class AudienceScopedPolicy(PolicyProvider):
-    async def evaluate(self, context: ExplanationContext, action: PolicyAction) -> PolicyDecision:
+    async def evaluate(self, context: ExplanationContext) -> PolicyDecision:
         restricted = context.audience in RESTRICTED
         return PolicyDecision(
             context=context.execution.context,
             policy_id="audience-scoped",
-            action=action,
+            action=PolicyAction.EXPOSE,
             allowed=True,
             audience=context.audience,
             denied_fields={"contributing_factors", "supporting_evidence"} if restricted else set(),

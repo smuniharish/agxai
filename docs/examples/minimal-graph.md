@@ -19,7 +19,7 @@ builder.add_node("answer", answer)
 builder.add_edge(START, "answer")
 builder.add_edge("answer", END)
 
-runtime = XAIRuntime(graph_id="minimal")
+runtime = XAIRuntime(XAIConfig(graph_id="minimal"))
 graph = runtime.instrument(builder.compile())
 
 with runtime.collect_runs() as runs:

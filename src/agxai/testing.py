@@ -29,6 +29,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
+from .core.inputs import LineageQuery, RecordLookup
 from .core.models import (
     Execution,
     ExecutionCompletedEvent,
@@ -128,7 +129,7 @@ class ProvenanceStoreContract(ABC):
 
             stored = await self._all(store, context.tenant_id, run_id=context.run_id)
             _check(stored == [completed], f"expected only the latest write, got {stored!r}")
-            fetched = await store.get(str(running.id), context=context)
+            fetched = await store.get(RecordLookup(entity_id=str(running.id), context=context))
             _check(fetched == completed, f"get returned {fetched!r} after a rewrite")
 
         self._run(scenario)
@@ -156,7 +157,7 @@ class ProvenanceStoreContract(ABC):
                 await store.write(item)
 
             for item in originals:
-                fetched = await store.get(str(shared), context=item.context)
+                fetched = await store.get(RecordLookup(entity_id=str(shared), context=item.context))
                 _check(fetched == item, f"a record with a shared ID was replaced: {fetched!r}")
 
         self._run(scenario)
@@ -170,16 +171,20 @@ class ProvenanceStoreContract(ABC):
             await store.write(event)
             entity_id = str(event.id)
 
-            _check(await store.get(entity_id, context=context) == event, "get missed the record")
+            _check(
+                await store.get(RecordLookup(entity_id=entity_id, context=context)) == event,
+                "get missed the record",
+            )
             elsewhere = (
                 _context("tenant-b", context.run_id),
                 _context("tenant-a"),
                 context.model_copy(update={"application_id": "other-app"}),
             )
             for other in elsewhere:
-                leaked = await store.get(entity_id, context=other)
+                leaked = await store.get(RecordLookup(entity_id=entity_id, context=other))
                 _check(leaked is None, f"get leaked a record across scopes: {other!r}")
-            _check(await store.get(str(uuid4()), context=context) is None, "unknown ID found")
+            unknown = RecordLookup(entity_id=str(uuid4()), context=context)
+            _check(await store.get(unknown) is None, "unknown ID found")
 
         self._run(scenario)
 
@@ -258,11 +263,14 @@ class ProvenanceStoreContract(ABC):
             await store.write(_link("a", "b", second))
             await store.write(_link("a", "b", _context("tenant-b", first.run_id)))
 
-            parents = await store.parents("b", context=first)
-            children = await store.children("a", context=first)
+            parents = await store.parents(RecordLookup(entity_id="b", context=first))
+            children = await store.children(RecordLookup(entity_id="a", context=first))
             _check(list(parents) == [mine], f"parents crossed a run or tenant: {parents!r}")
             _check(list(children) == [mine], f"children crossed a run or tenant: {children!r}")
-            _check(list(await store.parents("a", context=first)) == [], "a source had parents")
+            _check(
+                list(await store.parents(RecordLookup(entity_id="a", context=first))) == [],
+                "a source had parents",
+            )
 
         self._run(scenario)
 
@@ -280,10 +288,12 @@ class ProvenanceStoreContract(ABC):
             for item in chain:
                 await store.write(item)
 
-            lineage = await store.lineage("decision", context=context)
+            lineage = await store.lineage(LineageQuery(entity_id="decision", context=context))
             sources = [str(item.source_id) for item in lineage]
             _check(sources == ["score", "input", "source", "decision"], f"lineage: {sources}")
-            nearest = await store.lineage("decision", context=context, max_depth=1)
+            nearest = await store.lineage(
+                LineageQuery(entity_id="decision", context=context, max_depth=1)
+            )
             _check([str(item.source_id) for item in nearest] == ["score"], "max_depth ignored")
 
         self._run(scenario)
@@ -303,7 +313,10 @@ class ProvenanceStoreContract(ABC):
             _check(deleted == 3, f"delete_run reported {deleted} deletions, expected 3")
             left = await self._all(store, "tenant-a", run_id=doomed.run_id)
             _check(left == [], f"delete_run left records behind: {left!r}")
-            _check(list(await store.parents("b", context=doomed)) == [], "a link survived")
+            _check(
+                list(await store.parents(RecordLookup(entity_id="b", context=doomed))) == [],
+                "a link survived",
+            )
             for context in kept:
                 survivors = await self._all(store, context.tenant_id, run_id=context.run_id)
                 _check(len(survivors) == 3, f"delete_run touched another scope: {survivors!r}")
@@ -320,7 +333,7 @@ class ProvenanceStoreContract(ABC):
             links = [_link(f"source-{index}", "decision", context) for index in range(50)]
             await asyncio.gather(*(store.write(item) for item in links))
 
-            parents = await store.parents("decision", context=context)
+            parents = await store.parents(RecordLookup(entity_id="decision", context=context))
             _check(len(parents) == len(links), f"kept {len(parents)} of {len(links)} writes")
 
         self._run(scenario)

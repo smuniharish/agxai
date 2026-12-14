@@ -95,7 +95,6 @@ factors and evidence:
 from agxai import AttributionEngine, HybridAttribution, RuleBasedAttribution
 
 runtime.register(
-    AttributionEngine,
     HybridAttribution(
         rule_based=RuleBasedAttribution(
             rules={
@@ -105,7 +104,7 @@ runtime.register(
         ),
         rule_weight=0.7,
         evidence_weight=0.3,
-    ),
+    )
 )
 ```
 

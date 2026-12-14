@@ -9,8 +9,8 @@ must keep.
 ```python
 from agxai import PolicyProvider, ProvenanceStore
 
-runtime.register(ProvenanceStore, MyDatabaseStore())
-runtime.register(PolicyProvider, MyPolicy())
+runtime.register(MyDatabaseStore())
+runtime.register(MyPolicy())
 ```
 
 ## Storage

@@ -30,6 +30,7 @@ from agxai import (
     EvidenceInput,
     EvidenceType,
     ExplanationRequest,
+    XAIConfig,
     XAIRuntime,
 )
 
@@ -86,7 +87,7 @@ class DecisionRecorder(AgentMiddleware):
 
 
 async def main() -> None:
-    runtime = XAIRuntime(graph_id="fraud-assistant")
+    runtime = XAIRuntime(XAIConfig(graph_id="fraud-assistant"))
     async with chat_model() as model:
         agent = create_agent(
             model,
@@ -113,7 +114,7 @@ async def main() -> None:
         ],
     )
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.END_USER), run=run
+        ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.END_USER)
     )
     show("Explanation", explanation.model_dump(mode="json", include={"summary", "reasons"}))
 

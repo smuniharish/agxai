@@ -13,10 +13,10 @@ runtime = XAIRuntime(
         failure_mode=FailureMode.FAIL_OPEN,
         max_concurrency=32,
         operation_timeout_seconds=10.0,
-    ),
-    application_id="payments",
-    tenant_id="acme-bank",
-    graph_id="fraud-review",
+        application_id="payments",
+        tenant_id="acme-bank",
+        graph_id="fraud-review",
+    )
 )
 ```
 
@@ -72,8 +72,18 @@ in every mode: `risk_score` changes, `api_key` changes, and `amount` and
 `segment` do not.
 
 ```python
-before = {"amount": 9200.0, "risk_score": None, "api_key": "sk-live-1", "segment": "retail"}
-after = {"amount": 9200.0, "risk_score": 0.91, "api_key": "sk-live-2", "segment": "retail"}
+before = {
+    "amount": 9200.0,
+    "risk_score": None,
+    "api_key": "sk-live-1",
+    "segment": "retail",
+}
+after = {
+    "amount": 9200.0,
+    "risk_score": 0.91,
+    "api_key": "sk-live-2",
+    "segment": "retail",
+}
 ```
 
 | Mode | Configuration | Recorded `(path, before, after)` |
@@ -88,7 +98,8 @@ after = {"amount": 9200.0, "risk_score": 0.91, "api_key": "sk-live-2", "segment"
 - `FULL` records every key, changed or not.
 - `SELECTIVE` records the changed keys among `capture_fields`.
 - `CUSTOM` records the mapping returned by the callable you pass to
-  `XAIRuntime(custom_state_capture=...)`. It receives the state before and after
+  `XAIConfig(capture_state=CaptureMode.CUSTOM, custom_state_capture=...)`;
+  `XAIConfig` rejects `CUSTOM` without a selector. It receives the state before and after
   the node as read-only JSON mappings (arrays are tuples), already sanitized.
   Here `risk_band` returned `{"risk_band": "high"}`.
 - `NONE` turns state capture off.
@@ -101,8 +112,8 @@ JSON-safe form before storage; see [Redaction](../guide/concepts/policies.md#red
 ## Providers
 
 Every capability is an abstract base class with a working default. Replace any
-of them with `runtime.register(Capability, provider)`, where `provider` is an
-instance of your subclass:
+of them with `runtime.register(provider)`, where `provider` is an instance of
+your subclass; it replaces the provider of every capability it subclasses:
 
 | Capability | Default | Alternatives |
 | --- | --- | --- |
@@ -113,7 +124,7 @@ instance of your subclass:
 | `AttributionEngine` | `HybridAttribution` | `EvidenceAttribution`, `RuleBasedAttribution`, your own |
 | `ExplanationEngine` | `StructuredExplanationEngine` | [`LLMExplanationEngine`](../guide/how-to/llm-explanations.md), your own |
 
-`XAIPlugin` subclasses, passed as `XAIRuntime(plugins=(...))`, receive every
+`XAIPlugin` subclasses, added with `runtime.plugins.add(plugin)`, receive every
 evidence, decision, and memory record as it is created. See
 [Extensibility](../architecture/plugins.md).
 

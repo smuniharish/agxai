@@ -19,15 +19,16 @@ instead; no adapters for those frameworks are bundled.
 ## `RuntimeError: no active run`
 
 The full message is
-`no active run: call this inside an instrumented call or pass run=`. A
+`no active run: call this inside an instrumented call or activate_run`. A
 `record_*` method was called where no run is active:
 
 - The graph was called directly instead of through `runtime.instrument(graph)`.
 - The call happened after the instrumented call returned. Keep the run with
-  `collect_runs()` and pass `run=`; see
+  `collect_runs()` and activate it with `with runtime.activate_run(run):`; see
   [Explain a decision after the run](how-to/explain-after-run.md).
 - The code runs in a thread you started yourself, which does not inherit the
-  context. Use `contextvars.copy_context().run(...)` or pass `run=`.
+  context. Use `contextvars.copy_context().run(...)` or
+  activate it with `with runtime.activate_run(run):`.
 - The code runs outside an instrumented call. Use a capture context or
   `start_run()`, `activate_run()`, and `finish_run()`.
 

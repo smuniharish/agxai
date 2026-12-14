@@ -4,13 +4,22 @@ import copy
 import pickle
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from agxai import XAIRuntime
+from agxai import (
+    ExecutionStatus,
+    FinishRunRequest,
+    LineageQuery,
+    RecordLookup,
+    Run,
+    RunInterrupt,
+    StartRunRequest,
+    XAIRuntime,
+)
 from agxai.core.inputs import (
     CheckpointInput,
     DecisionFactorInput,
@@ -28,6 +37,7 @@ from agxai.core.inputs import (
     StateDeltaInput,
     ToolExecutionInput,
 )
+from tests.helpers import execution
 
 
 def test_decision_candidates_must_include_the_selected_action() -> None:
@@ -61,7 +71,8 @@ def test_inputs_reject_empty_names_and_are_frozen() -> None:
         request.tool_name = "other"  # pyrefly: ignore[read-only]
 
 
-def _requests() -> list[InputModel | ExplanationRequest]:
+def _requests() -> list[BaseModel]:
+    context = execution().context
     return [
         EvidenceInput(evidence_type="rule"),
         DecisionInput(selected_action="a"),
@@ -77,7 +88,40 @@ def _requests() -> list[InputModel | ExplanationRequest]:
         RetrievedDocumentInput(document_id="d"),
         DecisionFactorInput(name="f"),
         ExplanationRequest(decision_id=uuid4()),
+        StartRunRequest(context=context, continuation_of=uuid4()),
+        FinishRunRequest(run=Run(execution()), interrupts=[RunInterrupt(id="i")]),
+        RunInterrupt(id="i", value={"a": [1]}),
+        RecordLookup(entity_id="e", context=context),
+        LineageQuery(entity_id="e", context=context, max_depth=2),
     ]
+
+
+@pytest.mark.parametrize("request_model", _requests(), ids=lambda item: type(item).__name__)
+def test_every_request_rejects_unknown_fields(request_model: BaseModel) -> None:
+    fields = {name: getattr(request_model, name) for name in type(request_model).model_fields}
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        type(request_model)(**fields, unexpected=1)
+
+
+def test_finish_requests_keep_the_run_and_derive_the_outcome_by_priority() -> None:
+    run = Run(execution())
+    error = ValueError("bad")
+    interrupt = RunInterrupt(id="i")
+
+    assert FinishRunRequest(run=run).run is run
+    assert FinishRunRequest(run=run).status is ExecutionStatus.COMPLETED
+    assert FinishRunRequest(run=run, pending_nodes=["n"]).status is ExecutionStatus.INTERRUPTED
+    assert (
+        FinishRunRequest(run=run, error=error, interrupts=[interrupt]).status
+        is ExecutionStatus.FAILED
+    )
+    assert (
+        FinishRunRequest(run=run, error=error, cancelled=True).status is ExecutionStatus.CANCELLED
+    )
+    with pytest.raises(ValidationError):
+        FinishRunRequest(run=cast("Any", execution()))
+    with pytest.raises(ValidationError):
+        LineageQuery(entity_id="e", context=execution().context, max_depth=0)
 
 
 @pytest.mark.parametrize("request_model", _requests(), ids=lambda item: type(item).__name__)
@@ -272,7 +316,7 @@ def test_requests_hash_copy_and_pickle_by_value() -> None:
 
 async def test_recorded_records_are_isolated_from_the_request_and_caller() -> None:
     runtime = XAIRuntime()
-    run = await runtime.start_run()
+    run = await runtime.start_run(StartRunRequest())
     value: dict[str, Any] = {"raw": [1]}
     metadata = _metadata()
     decision_request = DecisionInput(
@@ -284,8 +328,9 @@ async def test_recorded_records_are_isolated_from_the_request_and_caller() -> No
         retriever_id="r", documents=[RetrievedDocumentInput(document_id="d", metadata=metadata)]
     )
 
-    decision = await runtime.record_decision(decision_request, run=run)
-    retrieval = await runtime.record_retrieval(retrieval_request, run=run)
+    with runtime.activate_run(run):
+        decision = await runtime.record_decision(decision_request)
+        retrieval = await runtime.record_retrieval(retrieval_request)
     value["raw"].append(2)
     metadata["nested"]["k"] = "changed"
     with pytest.raises(TypeError):

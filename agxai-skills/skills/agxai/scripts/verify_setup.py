@@ -20,10 +20,11 @@ import sys
 from importlib import metadata
 from typing import TYPE_CHECKING, TypedDict
 
+from agxai import FinishRunRequest, StartRunRequest, XAIConfig
+
 if TYPE_CHECKING:
     from agxai import (
         ExplanationContext,
-        PolicyAction,
         PolicyDecision,
         PolicyProvider,
         Run,
@@ -34,8 +35,8 @@ REQUIRED = {
     "pydantic": ((2, 14, 4), (3,)),
 }
 LANGGRAPH = {
-    "langgraph": ((1, 2, 24), (2,)),
-    "langchain-core": ((1, 8, 5), (2,)),
+    "langgraph": ((1, 3, 3), (2,)),
+    "langchain-core": ((1, 9, 4), (2,)),
 }
 OPTIONAL = ("langfuse", "opentelemetry-sdk", "langchain-openai")
 SCORE = 0.9173
@@ -127,8 +128,8 @@ async def check_core() -> None:
         XAIRuntime,
     )
 
-    runtime = XAIRuntime(application_id="verify-setup", graph_id="core")
-    run = await runtime.start_run()
+    runtime = XAIRuntime(XAIConfig(application_id="verify-setup", graph_id="core"))
+    run = await runtime.start_run(StartRunRequest())
     with runtime.activate_run(run):
         evidence = await runtime.record_evidence(
             EvidenceInput(evidence_type="rule", summary="Amount exceeds the review threshold.")
@@ -136,10 +137,8 @@ async def check_core() -> None:
         decision = await runtime.record_decision(
             DecisionInput(selected_action="REVIEW", evidence_ids=[evidence.id])
         )
-    await runtime.finish_run(run)
-    explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=decision.id), run=run
-    )
+    await runtime.finish_run(FinishRunRequest(run=run))
+    explanation = await runtime.explain_decision(ExplanationRequest(decision_id=decision.id))
     report(
         run.execution.status is ExecutionStatus.COMPLETED
         and bool(explanation.supporting_evidence)
@@ -150,19 +149,17 @@ async def check_core() -> None:
 
 
 def end_user_policy() -> PolicyProvider:
-    from agxai import Audience, PolicyDecision, PolicyProvider
+    from agxai import Audience, PolicyAction, PolicyDecision, PolicyProvider
 
     class EndUserPolicy(PolicyProvider):
         """End users see the outcome and reasons only."""
 
-        async def evaluate(
-            self, context: ExplanationContext, action: PolicyAction
-        ) -> PolicyDecision:
+        async def evaluate(self, context: ExplanationContext) -> PolicyDecision:
             end_user = context.audience == Audience.END_USER
             return PolicyDecision(
                 context=context.execution.context,
                 policy_id="verify-setup",
-                action=action,
+                action=PolicyAction.EXPOSE,
                 allowed=True,
                 audience=context.audience,
                 denied_fields={"contributing_factors", "supporting_evidence"}
@@ -224,9 +221,11 @@ def review_graph(runtime: XAIRuntime):
 
 
 async def check_recording() -> None:
-    from agxai import Audience, ExplanationRequest, PolicyProvider, XAIRuntime
+    from agxai import Audience, ExplanationRequest, XAIRuntime
 
-    runtime = XAIRuntime(application_id="verify-setup", tenant_id="local", graph_id="review")
+    runtime = XAIRuntime(
+        XAIConfig(application_id="verify-setup", tenant_id="local", graph_id="review")
+    )
     graph = runtime.instrument(review_graph(runtime))
     with runtime.collect_runs() as runs:
         result = await graph.ainvoke({"amount": 9200.0})
@@ -242,16 +241,16 @@ async def check_recording() -> None:
     )
 
     auditor = await runtime.explain_decision(
-        ExplanationRequest(decision_id=run.decisions[0].id, audience=Audience.AUDITOR), run=run
+        ExplanationRequest(decision_id=run.decisions[0].id, audience=Audience.AUDITOR)
     )
     report(
         bool(auditor.contributing_factors and auditor.supporting_evidence),
         f"auditor explanation: {auditor.summary}",
     )
 
-    runtime.register(PolicyProvider, end_user_policy())
+    runtime.register(end_user_policy())
     customer = await runtime.explain_decision(
-        ExplanationRequest(decision_id=run.decisions[0].id, audience=Audience.END_USER), run=run
+        ExplanationRequest(decision_id=run.decisions[0].id, audience=Audience.END_USER)
     )
     report(
         not customer.contributing_factors
@@ -279,7 +278,9 @@ async def check_human_in_the_loop() -> None:
     builder.add_node("approve", approve)
     builder.add_edge(START, "approve")
     builder.add_edge("approve", END)
-    runtime = XAIRuntime(application_id="verify-setup", tenant_id="local", graph_id="approval")
+    runtime = XAIRuntime(
+        XAIConfig(application_id="verify-setup", tenant_id="local", graph_id="approval")
+    )
     graph = runtime.instrument(builder.compile(checkpointer=InMemorySaver()))
     thread = {"configurable": {"thread_id": "verify-setup"}}
     with runtime.collect_runs() as runs:

@@ -107,19 +107,21 @@ from agxai import (
     EvidenceInput,
     EvidenceType,
     ExplanationRequest,
+    PolicyAction,
     PolicyDecision,
     PolicyProvider,
+    XAIConfig,
     XAIRuntime,
 )
 
 
 class HideScoresFromCustomers(PolicyProvider):
-    async def evaluate(self, context, action):
+    async def evaluate(self, context):
         hidden = {"contributing_factors", "supporting_evidence"}
         return PolicyDecision(
             context=context.execution.context,
             policy_id="hide-scores",
-            action=action,
+            action=PolicyAction.EXPOSE,
             allowed=True,
             audience=context.audience,
             denied_fields=hidden if context.audience == Audience.END_USER else set(),
@@ -127,8 +129,8 @@ class HideScoresFromCustomers(PolicyProvider):
         )
 
 
-runtime = XAIRuntime(application_id="payments")
-runtime.register(PolicyProvider, HideScoresFromCustomers())
+runtime = XAIRuntime(XAIConfig(application_id="payments"))
+runtime.register(HideScoresFromCustomers())
 
 
 class Payment(TypedDict, total=False):
@@ -161,7 +163,7 @@ async def main() -> None:
     (run,) = runs
     for audience in (Audience.AUDITOR, Audience.END_USER):
         explanation = await runtime.explain_decision(
-            ExplanationRequest(decision_id=run.decisions[0].id, audience=audience), run=run
+            ExplanationRequest(decision_id=run.decisions[0].id, audience=audience)
         )
         print(f"[{audience}]", *explanation.reasons, *explanation.disclosure, sep="\n  ")
 

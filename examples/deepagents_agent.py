@@ -20,7 +20,7 @@ from _shared import chat_model, show
 from deepagents import create_deep_agent
 from langchain_core.tools import tool
 
-from agxai import XAIRuntime
+from agxai import XAIConfig, XAIRuntime
 
 
 @tool
@@ -30,7 +30,7 @@ def word_count(text: str) -> int:
 
 
 async def main() -> None:
-    runtime = XAIRuntime(graph_id="deep-research")
+    runtime = XAIRuntime(XAIConfig(graph_id="deep-research"))
     question = "Count the words in: explainability makes agents accountable."
     async with chat_model() as model:
         agent = create_deep_agent(

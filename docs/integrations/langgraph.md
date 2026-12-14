@@ -127,7 +127,7 @@ def route_sync(state: Review) -> Review:
 The current run is carried by context variables, so it also reaches tools,
 middleware, and agents called inside the node. Code running in threads you
 start yourself does not see it unless you copy the context
-(`contextvars.copy_context().run(...)`) or pass `run=` explicitly.
+(`contextvars.copy_context().run(...)`) or activate the run there with `runtime.activate_run(run)`.
 
 ## Prebuilt agents
 

@@ -628,14 +628,14 @@ async def test_checkpoints_can_still_be_linked_manually() -> None:
         await graph.ainvoke({"count": 1}, thread("manual"))
     (run,) = runs
     snapshot = await graph.aget_state(thread("manual"))
-    manual = await runtime.record_checkpoint(
-        CheckpointInput(
-            checkpoint_id=checkpoint_id(snapshot.config),
-            parent_checkpoint_id=checkpoint_id(snapshot.parent_config),
-            metadata={"reason": "audit"},
-        ),
-        run=run,
-    )
+    with runtime.activate_run(run):
+        manual = await runtime.record_checkpoint(
+            CheckpointInput(
+                checkpoint_id=checkpoint_id(snapshot.config),
+                parent_checkpoint_id=checkpoint_id(snapshot.parent_config),
+                metadata={"reason": "audit"},
+            )
+        )
 
     assert run.execution.checkpoints[-1] == manual
     assert (await executions(runtime))[0].checkpoints[-1] == manual

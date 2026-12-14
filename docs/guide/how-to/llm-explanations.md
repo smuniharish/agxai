@@ -23,7 +23,7 @@ from agxai import ExplanationEngine, LLMExplanationEngine, XAIConfig, XAIRuntime
 
 model = ChatOpenAI(model="gpt-4o-mini", temperature=0)
 runtime = XAIRuntime(XAIConfig(llm_explanation_enabled=True, operation_timeout_seconds=60))
-runtime.register(ExplanationEngine, LLMExplanationEngine(model, enabled=True, timeout=45))
+runtime.register(LLMExplanationEngine(model=model, enabled=True, timeout=45))
 ```
 
 Any LangChain chat model works, including OpenAI-compatible gateways via
@@ -97,14 +97,14 @@ from agxai import ExplanationRequest
 
 try:
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=decision.id, audience=audience), run=run
+        ExplanationRequest(decision_id=decision.id, audience=audience)
     )
 except XAIInstrumentationError:
     from agxai import AttributionEngine, ExplanationContext, PolicyProvider, XAIRuntime
 
     fallback = XAIRuntime()
-    fallback.register(PolicyProvider, runtime.registry.require(PolicyProvider))
-    fallback.register(AttributionEngine, runtime.registry.require(AttributionEngine))
+    fallback.register(runtime.registry.require(PolicyProvider))
+    fallback.register(runtime.registry.require(AttributionEngine))
     referenced = set(decision.evidence_ids)
     for factor in decision.factors:
         referenced.update(factor.evidence_ids)

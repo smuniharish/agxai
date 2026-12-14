@@ -20,7 +20,7 @@ from create_agent_decision_explanation import DecisionRecorder, check_fraud_risk
 from langchain.agents import create_agent
 from langgraph.graph import END, START, StateGraph
 
-from agxai import Audience, ExplanationRequest, XAIRuntime
+from agxai import Audience, ExplanationRequest, XAIConfig, XAIRuntime
 
 
 class Review(TypedDict, total=False):
@@ -58,7 +58,7 @@ def build_graph(runtime: XAIRuntime, model: Any):
 
 
 async def main() -> None:
-    runtime = XAIRuntime(graph_id="fraud-review-nested")
+    runtime = XAIRuntime(XAIConfig(graph_id="fraud-review-nested"))
     async with chat_model() as model:
         graph = runtime.instrument(build_graph(runtime, model))
         with runtime.collect_runs() as runs:
@@ -77,7 +77,7 @@ async def main() -> None:
         },
     )
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.END_USER), run=run
+        ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.END_USER)
     )
     show("Explanation", explanation.model_dump(mode="json", include={"summary", "reasons"}))
 

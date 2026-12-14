@@ -845,8 +845,8 @@ class LLMExplanationEngine(StructuredExplanationEngine):
 
     def __init__(
         self,
-        model: BaseChatModel | Runnable[str, str] | None = None,
         *,
+        model: BaseChatModel | Runnable[str, str] | None = None,
         enabled: bool = False,
         timeout: float = 30.0,
     ) -> None:

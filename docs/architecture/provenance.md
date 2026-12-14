@@ -18,7 +18,7 @@ that recorded it.
 
 ## Walking lineage
 
-`lineage(entity_id, context=..., max_depth=100)` returns upstream links
+`lineage(LineageQuery(entity_id=..., context=..., max_depth=100))` returns upstream links
 breadth-first, nearest first, up to the requested depth. Each link appears
 once and cycles terminate. The inherited implementation uses the store's
 `parents` method; stores can override it with a native query while preserving

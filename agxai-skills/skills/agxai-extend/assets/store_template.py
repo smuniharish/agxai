@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Sequence
     from datetime import datetime
 
-    from agxai import ExecutionContext
+    from agxai import ExecutionContext, RecordLookup
     from agxai.core import CanonicalEvent, StoreQuery
 
     type StoredItem = Execution | ProvenanceLink | CanonicalEvent
@@ -90,13 +90,13 @@ class TableProvenanceStore(ProvenanceStore):
         with self._lock:
             self._rows[(*scope(item.context), row.record_type, row.record_id)] = row
 
-    async def get(self, entity_id: str, *, context: ExecutionContext) -> StoredItem | None:
+    async def get(self, lookup: RecordLookup) -> StoredItem | None:
         # SELECT ... WHERE <run scope> AND record_id = $1 LIMIT 2
         with self._lock:
             rows = [
                 row
                 for key, row in self._rows.items()
-                if key[:3] == scope(context) and row.record_id == entity_id
+                if key[:3] == scope(lookup.context) and row.record_id == lookup.entity_id
             ]
         if len(rows) > 1:
             raise LookupError("entity ID is ambiguous; use an isolation-aware query")
@@ -120,17 +120,13 @@ class TableProvenanceStore(ProvenanceStore):
         for row in rows[query.offset : query.offset + query.limit]:
             yield row.load()
 
-    async def parents(
-        self, entity_id: str, *, context: ExecutionContext
-    ) -> Sequence[ProvenanceLink]:
+    async def parents(self, lookup: RecordLookup) -> Sequence[ProvenanceLink]:
         # SELECT ... WHERE <run scope> AND record_type = 'ProvenanceLink' AND target_id = $1
-        return self._links(context, lambda row: row.target_id == entity_id)
+        return self._links(lookup.context, lambda row: row.target_id == lookup.entity_id)
 
-    async def children(
-        self, entity_id: str, *, context: ExecutionContext
-    ) -> Sequence[ProvenanceLink]:
+    async def children(self, lookup: RecordLookup) -> Sequence[ProvenanceLink]:
         # SELECT ... WHERE <run scope> AND record_type = 'ProvenanceLink' AND source_id = $1
-        return self._links(context, lambda row: row.source_id == entity_id)
+        return self._links(lookup.context, lambda row: row.source_id == lookup.entity_id)
 
     async def delete_run(self, context: ExecutionContext) -> int:
         # DELETE FROM records WHERE <run scope>, returning the row count

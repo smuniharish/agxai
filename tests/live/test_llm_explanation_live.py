@@ -17,10 +17,10 @@ from agxai import (
     LLMExplanationEngine,
     PolicyAction,
     PolicyDecision,
+    StartRunRequest,
     XAIConfig,
     XAIRuntime,
 )
-from agxai.core import ExplanationEngine
 from agxai.core.inputs import DecisionInput, ExplanationRequest
 
 pytestmark = pytest.mark.live
@@ -42,19 +42,19 @@ async def test_llm_explanation_is_grounded_in_the_recorded_decision() -> None:
             http_async_client=http_client,
         )
         runtime = XAIRuntime(config=XAIConfig(llm_explanation_enabled=True))
-        runtime.register(ExplanationEngine, LLMExplanationEngine(model, enabled=True, timeout=60))
-        run = await runtime.start_run()
-        decision = await runtime.record_decision(
-            DecisionInput(
-                selected_action="HUMAN_REVIEW",
-                decision_type="routing",
-                factors=[DecisionFactorInput(name="fraud_risk_score", value=0.91)],
-            ),
-            run=run,
-        )
+        runtime.register(LLMExplanationEngine(model=model, enabled=True, timeout=60))
+        run = await runtime.start_run(StartRunRequest())
+        with runtime.activate_run(run):
+            decision = await runtime.record_decision(
+                DecisionInput(
+                    selected_action="HUMAN_REVIEW",
+                    decision_type="routing",
+                    factors=[DecisionFactorInput(name="fraud_risk_score", value=0.91)],
+                )
+            )
 
         explanation = await runtime.explain_decision(
-            ExplanationRequest(decision_id=decision.id, audience="end_user"), run=run
+            ExplanationRequest(decision_id=decision.id, audience="end_user")
         )
 
     rendered = f"{explanation.summary} {' '.join(explanation.reasons)}".lower()
@@ -108,7 +108,7 @@ async def test_live_model_never_sees_or_returns_withheld_decision_details() -> N
             replies.append(text)
             return text
 
-        engine = LLMExplanationEngine(RunnableLambda(recording), enabled=True, timeout=60)
+        engine = LLMExplanationEngine(model=RunnableLambda(recording), enabled=True, timeout=60)
         rejection = ""
         try:
             rendered = (await engine.explain(context_)).model_dump_json()

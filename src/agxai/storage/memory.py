@@ -21,6 +21,8 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
     from datetime import datetime
 
+    from ..core.inputs import RecordLookup
+
 type StoredItem = Execution | ProvenanceLink | CanonicalEvent
 type _Scope = tuple[str, str, str]
 type _Endpoint = tuple[_Scope, str]
@@ -131,11 +133,11 @@ class InMemoryProvenanceStore(ProvenanceStore):
             self._records[key] = record
             self._index(key, record)
 
-    async def get(self, entity_id: str, *, context: ExecutionContext) -> StoredItem | None:
-        """Return the record whose ``id`` is ``entity_id`` in the context's run."""
+    async def get(self, lookup: RecordLookup) -> StoredItem | None:
+        """Return the record whose ``id`` is ``lookup.entity_id`` in the lookup's run."""
         with self._lock:
             self._ensure_open()
-            keys = self._by_id.get((_scope(context), entity_id), ())
+            keys = self._by_id.get((_scope(lookup.context), lookup.entity_id), ())
             matches = [self._records[key] for key in keys]
         if len(matches) > 1:
             raise LookupError("entity ID is ambiguous; use an isolation-aware query")
@@ -161,23 +163,13 @@ class InMemoryProvenanceStore(ProvenanceStore):
         for record in records[query.offset : query.offset + query.limit]:
             yield record.item
 
-    async def parents(
-        self,
-        entity_id: str,
-        *,
-        context: ExecutionContext,
-    ) -> Sequence[ProvenanceLink]:
-        """Return the links whose target is ``entity_id`` within the context's run."""
-        return self._links(self._by_target, entity_id, context)
+    async def parents(self, lookup: RecordLookup) -> Sequence[ProvenanceLink]:
+        """Return the links whose target is the record, within the lookup's run."""
+        return self._links(self._by_target, lookup.entity_id, lookup.context)
 
-    async def children(
-        self,
-        entity_id: str,
-        *,
-        context: ExecutionContext,
-    ) -> Sequence[ProvenanceLink]:
-        """Return the links whose source is ``entity_id`` within the context's run."""
-        return self._links(self._by_source, entity_id, context)
+    async def children(self, lookup: RecordLookup) -> Sequence[ProvenanceLink]:
+        """Return the links whose source is the record, within the lookup's run."""
+        return self._links(self._by_source, lookup.entity_id, lookup.context)
 
     async def delete_run(self, context: ExecutionContext) -> int:
         """Delete every record of the context's run; return how many were deleted."""

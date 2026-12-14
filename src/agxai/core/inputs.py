@@ -43,12 +43,13 @@ from pydantic import (
 )
 
 from ..policy.defaults import sanitize_value
-from ._frozen import FrozenValue, freeze, thaw
+from ._frozen import FrozenJson, FrozenValue, freeze, thaw
 from .models import (
     Audience,
     DecisionType,
     EntityId,
     EvidenceType,
+    ExecutionContext,
     ExecutionStatus,
     HumanInteractionType,
     MemoryOperation,
@@ -240,11 +241,67 @@ class StateDeltaInput(InputModel):
 class ExplanationRequest(BaseModel):
     """A request to explain a recorded decision; see `XAIRuntime.explain_decision`.
 
-    The decision is named by its ID; the runtime explains the copy it recorded,
-    so the explanation cannot be based on a modified decision.
+    The decision is named by its ID; the runtime finds it among the runs it
+    still holds and explains the copy it recorded, so the explanation cannot
+    be based on a modified decision.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     decision_id: UUID
     audience: Audience | Name = Audience.DEVELOPER
+
+
+class RunInterrupt(BaseModel):
+    """A pause in a run, passed to `XAIRuntime.finish_run` in a `FinishRunRequest`.
+
+    Framework instrumentors convert their framework's interrupt objects to this
+    type. ``id`` is the framework's stable interrupt reference; ``value`` is the
+    interrupt payload, converted to sanitized, read-only JSON on construction.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: Name
+    value: Annotated[
+        FrozenJson, BeforeValidator(sanitize_value), AfterValidator(freeze), PlainSerializer(thaw)
+    ] = None
+
+
+class StartRunRequest(BaseModel):
+    """A request to start a run; see `XAIRuntime.start_run`.
+
+    ``context`` identifies the run; build it from a framework config with
+    `XAIRuntime.context_from_config`, or leave it ``None`` for the runtime's
+    default application, tenant, and graph and a new run ID. Its metadata is
+    sanitized before it is recorded. ``continuation_of`` is the ``run_id`` of
+    the earlier run this one continues, stored as `Execution.continuation_of`;
+    it is ignored when it equals the new run's own ID.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    context: ExecutionContext | None = None
+    continuation_of: UUID | None = None
+
+
+class RecordLookup(BaseModel):
+    """One record ID within one run; see `ProvenanceStore.get`, ``parents``, and ``children``.
+
+    Only the application, tenant, and run of ``context`` are searched, so a
+    caller cannot reach another tenant's record by guessing its ID.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    entity_id: Name
+    context: ExecutionContext
+
+
+class LineageQuery(RecordLookup):
+    """A record's upstream lineage within one run; see `ProvenanceStore.lineage`.
+
+    ``max_depth`` bounds how many provenance hops are followed.
+    """
+
+    max_depth: Annotated[int, Field(ge=1)] = 100

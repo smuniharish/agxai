@@ -8,12 +8,11 @@ evidence contributed to a decision. `HybridAttribution` is the default. See
 from agxai import AttributionEngine, HybridAttribution, RuleBasedAttribution
 
 runtime.register(
-    AttributionEngine,
     HybridAttribution(
         rule_based=RuleBasedAttribution(rules={"customer_tenure_years": -0.3}),
         rule_weight=0.7,
         evidence_weight=0.3,
-    ),
+    )
 )
 ```
 

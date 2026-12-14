@@ -3,8 +3,8 @@
 ## Agent frameworks
 
 The core has no framework dependency. Subclass the `FrameworkInstrumentor`
-ABC and implement `instrument(target)`, using its `capture()` or
-`capture_sync()` helpers to manage runs and context. `LangGraphInstrumentor`
+ABC and implement `instrument(target)`, using its `capture(request)` or
+`capture_sync(request)` helpers to manage runs and context. `LangGraphInstrumentor`
 implements the bundled LangGraph/LangChain integration in the `langgraph`
 extra. Agno, CrewAI, and others can be connected by developer-written
 instrumentors; see [Custom frameworks](../integrations/custom-frameworks.md).
@@ -28,13 +28,14 @@ a backend never requires changing the runtime.
 | `ProvenanceStore` | `write`, `get`, `query`, `parents`, `children`, `delete_run` | `lineage`, `close`; checked by `agxai.testing.ProvenanceStoreContract` | `InMemoryProvenanceStore` (default); a [PostgreSQL store](../examples/postgres-store.md) in the examples |
 | `ObservabilityProvider` | `emit` | `flush`, `close` (no-ops) | `NoOpObservability` (default), `LangfuseObservability`, `OpenTelemetryObservability` |
 | `CapturePolicy` | `evaluate(event)` | | `DefaultCapturePolicy` (default) |
-| `PolicyProvider` | `evaluate(context, action)` | | `DefaultPolicyProvider` (default) |
+| `PolicyProvider` | `evaluate(context)` | | `DefaultPolicyProvider` (default) |
 | `AttributionEngine` | `attribute(context)` | | `HybridAttribution` (default), `RuleBasedAttribution`, `EvidenceAttribution` |
 | `ExplanationEngine` | `explain(context)` | `requires_llm = False` | `StructuredExplanationEngine` (default), `LLMExplanationEngine` |
 
 Every method is `async`. Register a provider with
-`runtime.register(Capability, provider)`, which raises `TypeError` unless the
-provider subclasses the capability, and replaces the previous provider.
+`runtime.register(provider)`. The provider is registered for every capability
+it subclasses, replacing the previous provider of each; `register` raises
+`TypeError` when it subclasses none.
 `runtime.registry.require(Capability)` returns the active provider.
 
 A runtime's registry is its own. To share providers between runtimes, for
@@ -63,11 +64,11 @@ class Archive(XAIPlugin):
         self.artifacts[artifact.id] = artifact
 
 
-runtime = XAIRuntime(plugins=(Archive(),))
+runtime = XAIRuntime()
+runtime.plugins.add(Archive())
 ```
 
-Add plugins at construction or later with `runtime.plugins.add(plugin)`; both
-raise `TypeError` for an object that does not subclass `XAIPlugin`. Every
+Add plugins with `runtime.plugins.add(plugin)`, which raises `TypeError` for an object that does not subclass `XAIPlugin`. Every
 plugin receives every call, even when another plugin fails. The failures are
 then raised together, as an `ExceptionGroup` if there are several, and handled
 by the failure mode once. Plugins are closed in reverse registration order.

@@ -16,7 +16,7 @@ compatibility: >-
   Python 3.12 or newer with agxai 2.x installed (pip install agxai). No agent
   framework is required by the templates; the scripts run offline.
 metadata:
-  version: "2.0.0"
+  version: "2.0.1"
   documentation: "https://agxai.readthedocs.io/en/latest/integrations/custom-frameworks/"
 ---
 
@@ -40,8 +40,9 @@ store first: the instrumentor's tests can then use it.
 2. Copy `assets/instrumentor_template.py` into the project. Point `Agent` at
    the framework's agent class and adapt `InstrumentedAgent` to its entry
    points. Wrap each async
-   entry in `async with self.capture(config):` and each sync entry in
-   `with self.capture_sync(config):`.
+   entry in `async with self.capture(request):` and each sync entry in
+   `with self.capture_sync(request):`, where `request` is a
+   `StartRunRequest(context=runtime.context_from_config(config))`.
 3. Forward every other attribute unchanged. Return results unchanged and let
    exceptions propagate.
 4. If the framework has callbacks, translate them with `step`, `tool_call`,
@@ -61,7 +62,7 @@ store first: the instrumentor's tests can then use it.
    from the project root. Fix the first failing promise, then rerun. Repeat
    until every promise holds. Read [references/store.md](references/store.md)
    when a failure is unclear or for the reference table layout.
-4. Register the store with `runtime.register(ProvenanceStore, store)` and run
+4. Register the store with `runtime.register(store)` and run
    one real call.
 
 ## Checklist before you finish
@@ -79,8 +80,8 @@ store first: the instrumentor's tests can then use it.
   dispatcher. Call your own `MyInstrumentor(runtime).instrument(agent)`.
 - `capture` reuses an already active run of the same runtime. Use one runtime
   per application, or nested calls start unrelated runs.
-- A callback on another thread has no active run. Pass `run=` or copy the
-  context.
+- A callback on another thread has no active run. Activate the run there with
+  `runtime.activate_run(run)` or copy the context.
 - The store key is application, tenant, run, record type, and ID. The same ID
   in another tenant or run is a different record, and a rewrite of the same
   key replaces it.

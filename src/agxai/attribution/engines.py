@@ -56,8 +56,8 @@ class RuleBasedAttribution(AttributionEngine):
 
     def __init__(
         self,
-        rules: Mapping[str, float | Rule] | None = None,
         *,
+        rules: Mapping[str, float | Rule] | None = None,
         normalize: bool = True,
     ) -> None:
         self.rules = dict(rules or {})
@@ -178,9 +178,9 @@ class HybridAttribution(AttributionEngine):
 
     def __init__(
         self,
+        *,
         rule_based: RuleBasedAttribution | None = None,
         evidence: EvidenceAttribution | None = None,
-        *,
         rule_weight: float = 0.5,
         evidence_weight: float = 0.5,
         normalize: bool = True,

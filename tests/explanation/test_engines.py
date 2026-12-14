@@ -23,6 +23,7 @@ from agxai import (
     PolicyAction,
     PolicyDecision,
     SourceReference,
+    StartRunRequest,
     StructuredExplanationEngine,
     XAIConfig,
     XAIInstrumentationError,
@@ -265,7 +266,7 @@ def model_returning(payload: object) -> RunnableLambda:
 
 async def test_llm_engine_requires_explicit_enablement_and_a_model() -> None:
     with pytest.raises(RuntimeError, match="disabled"):
-        await LLMExplanationEngine(model_returning("{}")).explain(explanation_context())
+        await LLMExplanationEngine(model=model_returning("{}")).explain(explanation_context())
     with pytest.raises(RuntimeError, match="require an injected"):
         await LLMExplanationEngine(enabled=True).explain(explanation_context())
     with pytest.raises(ValueError, match="timeout"):
@@ -289,7 +290,7 @@ async def test_llm_engine_requires_explicit_enablement_and_a_model() -> None:
     ids=["json", "fenced", "message", "content-blocks", "draft"],
 )
 async def test_llm_engine_accepts_supported_response_shapes(response: object) -> None:
-    engine = LLMExplanationEngine(model_returning(response), enabled=True)
+    engine = LLMExplanationEngine(model=model_returning(response), enabled=True)
 
     result = await engine.explain(explanation_context())
 
@@ -310,7 +311,7 @@ async def test_llm_engine_accepts_supported_response_shapes(response: object) ->
     ],
 )
 async def test_llm_engine_rejects_invalid_output(response: str, message: str) -> None:
-    engine = LLMExplanationEngine(model_returning(response), enabled=True)
+    engine = LLMExplanationEngine(model=model_returning(response), enabled=True)
 
     with pytest.raises(ValueError, match=message):
         await engine.explain(explanation_context())
@@ -339,11 +340,11 @@ def test_default_denials_are_applied_even_without_a_policy() -> None:
 async def test_llm_never_accepts_generated_disclosure_or_withheld_reasons() -> None:
     context_ = explanation_context(policies=[deny("reasons", reason="Policy.")])
     payload = {"summary": APPROVED_SUMMARY, "reasons": ["Risk 0.91"], "disclosure": ["Model note."]}
-    engine = LLMExplanationEngine(model_returning(payload), enabled=True)
+    engine = LLMExplanationEngine(model=model_returning(payload), enabled=True)
     with pytest.raises(ValueError, match="authorized"):
         await engine.explain(context_)
     safe = LLMExplanationEngine(
-        model_returning({"summary": APPROVED_SUMMARY, "reasons": [], "disclosure": []}),
+        model=model_returning({"summary": APPROVED_SUMMARY, "reasons": [], "disclosure": []}),
         enabled=True,
     )
 
@@ -365,7 +366,7 @@ async def test_llm_prompt_contains_only_permitted_facts() -> None:
             {"summary": payload["approved_summary"], "reasons": payload["approved_reasons"]}
         )
 
-    engine = LLMExplanationEngine(RunnableLambda(capture), enabled=True)
+    engine = LLMExplanationEngine(model=RunnableLambda(capture), enabled=True)
     context_ = evolve(explanation_context(), evidence__0__summary="EVIDENCE_NOT_NEEDED_BY_MODEL")
     result = await engine.explain(context_)
     await engine.explain(explanation_context(policies=[deny("reasons", "supporting_evidence")]))
@@ -396,7 +397,7 @@ async def test_llm_engine_times_out() -> None:
         await asyncio.sleep(1)
         return "{}"
 
-    engine = LLMExplanationEngine(RunnableLambda(slow), enabled=True, timeout=0.01)
+    engine = LLMExplanationEngine(model=RunnableLambda(slow), enabled=True, timeout=0.01)
 
     with pytest.raises(TimeoutError):
         await engine.explain(explanation_context())
@@ -416,19 +417,19 @@ async def test_llm_engine_explains_a_recorded_decision_through_a_chat_model() ->
         )
     )
     runtime = XAIRuntime(config=XAIConfig(llm_explanation_enabled=True))
-    runtime.register(ExplanationEngine, LLMExplanationEngine(model, enabled=True))
-    run = await runtime.start_run()
-    decision = await runtime.record_decision(
-        DecisionInput(
-            selected_action="HUMAN_REVIEW",
-            decision_type="routing",
-            factors=[DecisionFactorInput(name="fraud_risk_score", value=0.91)],
-        ),
-        run=run,
-    )
+    runtime.register(LLMExplanationEngine(model=model, enabled=True))
+    run = await runtime.start_run(StartRunRequest())
+    with runtime.activate_run(run):
+        decision = await runtime.record_decision(
+            DecisionInput(
+                selected_action="HUMAN_REVIEW",
+                decision_type="routing",
+                factors=[DecisionFactorInput(name="fraud_risk_score", value=0.91)],
+            )
+        )
 
     explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=decision.id, audience="end_user"), run=run
+        ExplanationRequest(decision_id=decision.id, audience="end_user")
     )
 
     assert explanation.metadata == {"engine": "llm", "validated": True}
@@ -548,7 +549,7 @@ async def test_encoded_denied_action_is_removed_from_partial_explanations(
     engine = (
         StructuredExplanationEngine()
         if kind == "structured"
-        else LLMExplanationEngine(RunnableLambda(respond), enabled=True)
+        else LLMExplanationEngine(model=RunnableLambda(respond), enabled=True)
     )
     result = await engine.explain(context_)
 
@@ -594,7 +595,7 @@ async def test_excessive_disclosure_text_fails_before_calling_model(restricted: 
         return APPROVED_JSON
 
     with pytest.raises(ValueError, match="text size limit"):
-        await LLMExplanationEngine(RunnableLambda(respond), enabled=True).explain(context_)
+        await LLMExplanationEngine(model=RunnableLambda(respond), enabled=True).explain(context_)
     assert calls == []
 
 
@@ -639,7 +640,9 @@ async def test_denied_input_details_do_not_reappear_in_output_or_model_prompt(
         payload = json.loads(prompt)
         return json.dumps({"summary": payload["approved_summary"], "reasons": []})
 
-    result = await LLMExplanationEngine(RunnableLambda(respond), enabled=True).explain(context_)
+    result = await LLMExplanationEngine(model=RunnableLambda(respond), enabled=True).explain(
+        context_
+    )
 
     assert secret not in result.model_dump_json()
     assert secret not in prompts[0]
@@ -658,7 +661,7 @@ async def test_engine_metadata_does_not_repeat_a_denied_action(kind: str) -> Non
     engine = (
         StructuredExplanationEngine()
         if kind == "structured"
-        else LLMExplanationEngine(RunnableLambda(respond), enabled=True)
+        else LLMExplanationEngine(model=RunnableLambda(respond), enabled=True)
     )
     result = await engine.explain(context_)
 
@@ -692,7 +695,9 @@ async def test_denied_evidence_reference_from_attribution_cannot_leak_indirectly
         payload = json.loads(prompt)
         return json.dumps({"summary": payload["approved_summary"], "reasons": []})
 
-    result = await LLMExplanationEngine(RunnableLambda(respond), enabled=True).explain(context_)
+    result = await LLMExplanationEngine(model=RunnableLambda(respond), enabled=True).explain(
+        context_
+    )
 
     assert str(hidden_id) not in result.model_dump_json()
     assert str(hidden_id) not in prompts[0]
@@ -742,7 +747,9 @@ async def test_restricted_nested_details_are_removed_from_other_explanation_text
         payload = json.loads(prompt)
         return json.dumps({"summary": payload["approved_summary"], "reasons": []})
 
-    result = await LLMExplanationEngine(RunnableLambda(respond), enabled=True).explain(context_)
+    result = await LLMExplanationEngine(model=RunnableLambda(respond), enabled=True).explain(
+        context_
+    )
 
     assert secret not in result.model_dump_json()
     assert secret not in prompts[0]
@@ -786,7 +793,9 @@ async def test_required_audience_identity_and_timestamp_fields_can_be_withheld()
         payload = json.loads(prompt)
         return json.dumps({"summary": payload["approved_summary"], "reasons": []})
 
-    result = await LLMExplanationEngine(RunnableLambda(respond), enabled=True).explain(context_)
+    result = await LLMExplanationEngine(model=RunnableLambda(respond), enabled=True).explain(
+        context_
+    )
 
     assert secret_audience not in result.model_dump_json()
     assert secret_audience not in prompts[0]
@@ -819,7 +828,7 @@ async def test_llm_never_receives_or_returns_denied_action_from_untrusted_output
             {"summary": secret, "reasons": [secret], "disclosure": [f"reveal {secret}"]}
         )
 
-    engine = LLMExplanationEngine(RunnableLambda(malicious), enabled=True)
+    engine = LLMExplanationEngine(model=RunnableLambda(malicious), enabled=True)
     with pytest.raises(ValueError, match="authorized"):
         await engine.explain(context_)
 
@@ -898,7 +907,7 @@ async def test_unicode_expansion_beyond_the_disclosure_limit_fails_closed() -> N
 async def test_llm_engine_rejects_unusable_structured_output(
     response: object, message: str
 ) -> None:
-    engine = LLMExplanationEngine(model_returning(response), enabled=True)
+    engine = LLMExplanationEngine(model=model_returning(response), enabled=True)
 
     with pytest.raises(ValueError, match=message):
         await engine.explain(explanation_context())
@@ -921,7 +930,7 @@ async def test_llm_prompt_size_is_bounded_before_calling_the_model() -> None:
         return APPROVED_JSON
 
     with pytest.raises(ValueError, match="prompt exceeds the size limit"):
-        await LLMExplanationEngine(RunnableLambda(respond), enabled=True).explain(context_)
+        await LLMExplanationEngine(model=RunnableLambda(respond), enabled=True).explain(context_)
     assert calls == []
 
 
@@ -1151,8 +1160,8 @@ class CapturingEngine(ExplanationEngine):
 async def explain_with_custom_engine(
     context_: ExplanationContext, engine: CapturingEngine
 ) -> Explanation:
-    runtime = XAIRuntime(application_id="app", tenant_id="tenant")
-    runtime.register(ExplanationEngine, engine)
+    runtime = XAIRuntime(XAIConfig(application_id="app", tenant_id="tenant"))
+    runtime.register(engine)
     return await runtime.explain(context_)
 
 
@@ -1435,7 +1444,7 @@ async def test_withhold_related_keeps_clues_out_of_llm_prompts_and_output() -> N
             {"summary": "The decision was recorded.", "reasons": ["Factor risk was 0.91."]}
         )
 
-    engine = LLMExplanationEngine(RunnableLambda(leaky), enabled=True)
+    engine = LLMExplanationEngine(model=RunnableLambda(leaky), enabled=True)
     context_ = explanation_context(audience="end_user", policies=[related("selected_action")])
 
     result = await engine.explain(context_)
