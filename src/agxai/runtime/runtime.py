@@ -8,6 +8,7 @@ import contextvars
 import logging
 import threading
 import weakref
+from _thread import LockType  # noqa: TC003 - pydantic resolves `Run` annotations at runtime
 from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass, field
@@ -156,7 +157,8 @@ class Run:
     # Execution records added since `_execution` was last rebuilt, by field name.
     _added: dict[str, list[BaseModel]] = field(default_factory=dict, init=False, repr=False)
     _sequence: int = field(default=0, init=False, repr=False)
-    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    # `threading.Lock` is a factory function before Python 3.13, which pydantic rejects.
+    _lock: LockType = field(default_factory=threading.Lock, init=False, repr=False)
     # Created once by the first `finish_run` call; retries resume it.
     _finalization: _Finalization | None = field(default=None, init=False, repr=False)
 
