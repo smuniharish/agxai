@@ -50,9 +50,8 @@ How agxai addresses each one:
 | Audiences need different views    | A disclosure policy controls explanation fields; disclosure notes are included when permitted                                           |
 | Code tied to one framework        | A framework-neutral core; LangGraph and LangChain are an optional extra, and other frameworks plug in through `FrameworkInstrumentor` |
 
-agxai doesn't replace your tracing. Its events can be sent to Langfuse or
-any OpenTelemetry backend, joined to your traces by run and trace
-ID.
+agxai doesn't replace your tracing. Its events can be sent to Langfuse or any
+OpenTelemetry backend and joined to your traces by run and trace ID.
 
 ## Highlights
 
@@ -99,8 +98,9 @@ Optional extras:
 
 A payment-review node records the fraud score as evidence and routes the
 payment to human review. The same decision is then explained to an auditor and
-to the customer, whose policy withholds the score. This example explicitly
-opts into partial disclosure; review all visible fields for inference risks:
+to the customer, whose policy withholds the score. The policy sets
+`withhold_related=False` to opt into partial disclosure, so check that the
+fields left visible don't reveal the score indirectly:
 
 ```python
 import asyncio
@@ -332,8 +332,8 @@ npx skills add smuniharish/agxai
 
 agxai follows semantic versioning: minor releases add features without
 breaking your code or your stored records. Major releases, such as 2.0, can
-change the public API; 2.x still reads records written by 1.x. Changes are listed in the
-[changelog](https://github.com/smuniharish/agxai/blob/master/CHANGELOG.md).
+change the public API; 2.x still reads records written by 1.x. Changes are
+listed in the [changelog](https://github.com/smuniharish/agxai/blob/master/CHANGELOG.md).
 
 ## Contributing
 

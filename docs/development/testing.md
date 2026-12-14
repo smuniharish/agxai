@@ -115,9 +115,8 @@ LangChain `GenericFakeChatModel` that accepts tool binding and replays the
 replies a real model would give. The live variants above then only confirm
 that a real provider behaves the same way.
 
-A local PostgreSQL and OpenTelemetry Collector, with Docker or Podman:
-
-Save this collector configuration as `otel.yaml`:
+To run PostgreSQL and an OpenTelemetry Collector locally with Docker or Podman,
+first save this collector configuration as `otel.yaml`:
 
 ```yaml
 receivers:

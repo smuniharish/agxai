@@ -1,8 +1,8 @@
 # Why agxai next to tracing tools
 
-Langfuse and OpenTelemetry are **tracing** tools. `agxai`
-is an **explainability** layer. They answer different questions, and they work
-best together.
+Langfuse and OpenTelemetry are tracing tools. `agxai`
+is an explainability layer. They answer different questions and work best
+together.
 
 ## Different questions
 

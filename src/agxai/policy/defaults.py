@@ -66,9 +66,11 @@ _SENSITIVE_HEADER = re.compile(
     r"""["']?[ \t]*:[ \t]*)[^\r\n]*"""
 )
 _ASSIGNMENT = re.compile(
-    r"""(?i)(\b(?:access[-_ ]?token|api[-_ ]?key|auth[-_ ]?token|authorization|"""
+    r"""(?i)((?<![A-Za-z0-9_-])(?:[A-Za-z0-9]*[-_])*"""
+    r"""(?:access[-_ ]?token|api[-_ ]?key|auth[-_ ]?token|authorization|"""
     r"""client[-_ ]?secret|connection[-_ ]?string|cookie|credential|dsn|jwt|"""
-    r"""passphrase|passwd|password|private[-_ ]?key|refresh[-_ ]?token|secret|"""
+    r"""passphrase|passwd|password|private[-_ ]?key|refresh[-_ ]?token|"""
+    r"""secret[-_ ]?access[-_ ]?key|secret[-_ ]?key|secret|"""
     r"""session[-_ ]?token|token)\b["']?\s*[:=]\s*(?:(?:bearer|basic|token|jwt|api[-_]?key)\s+)?)"""
     r"""("(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|"""
     r"""\[not captured\]|[^\s,;&"'<>]+)"""

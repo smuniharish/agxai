@@ -262,6 +262,29 @@ def test_unterminated_quoted_credential_is_withheld(quote: str) -> None:
     assert sanitize_value(captured) == captured
 
 
+@pytest.mark.parametrize(
+    ("text", "secret", "kept"),
+    [
+        ("DB_PASSWORD=PREFIXED_SECRET_1 next", "PREFIXED_SECRET_1", "DB_PASSWORD="),
+        ("export GITHUB_TOKEN=PREFIXED_SECRET_2", "PREFIXED_SECRET_2", "GITHUB_TOKEN="),
+        ("AWS_SECRET_ACCESS_KEY=PREFIXED_SECRET_3", "PREFIXED_SECRET_3", "AWS_SECRET_ACCESS_KEY="),
+        ("app-api-key: PREFIXED_SECRET_4", "PREFIXED_SECRET_4", "app-api-key:"),
+        ("__PASSWORD=PREFIXED_SECRET_5", "PREFIXED_SECRET_5", "__PASSWORD="),
+    ],
+)
+def test_prefixed_credential_assignment_is_withheld(text: str, secret: str, kept: str) -> None:
+    captured = sanitize_value(text)
+
+    assert isinstance(captured, str)
+    assert secret not in captured
+    assert kept in captured
+    assert sanitize_value(captured) == captured
+
+
+def test_identifier_containing_credential_word_is_not_an_assignment() -> None:
+    assert sanitize_value("tokenizer=fast passwordless=true") == "tokenizer=fast passwordless=true"
+
+
 def test_failed_container_serialization_never_uses_exception_text(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

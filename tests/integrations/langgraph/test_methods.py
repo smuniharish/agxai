@@ -334,3 +334,5 @@ async def test_failures_while_recording_a_failed_run_are_logged_not_raised(caplo
         await asyncio.to_thread(graph.invoke, {"count": 1})
 
     assert caplog.text.count("Failed to record the outcome of a failed graph run") == 2
+    assert "node failed" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)

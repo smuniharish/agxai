@@ -268,5 +268,5 @@ Route: HUMAN_REVIEW  (run 4fdefdf9-32f3-4990-bf06-a01fc592c9bc, status completed
 - **The customer sees what, and is told what is withheld.** The fraud score
   appears nowhere in the end-user explanation, not even in `reasons`, and
   `disclosure` states which sections were withheld and why.
-- **Provenance closes the loop**: the score is traceable to the transaction it
-  was computed from.
+- **Provenance traces the score to its source.** The score links back to the
+  transaction it was computed from.

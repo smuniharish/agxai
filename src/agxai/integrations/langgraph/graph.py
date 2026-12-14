@@ -530,8 +530,12 @@ class InstrumentedGraph[Input, Output]:
                 self.runtime.run_sync(
                     self._end(call, error, cancelled=isinstance(error, _CANCELLATIONS))
                 )
-            except Exception:
-                logger.exception("Failed to record the outcome of a failed graph run")
+            except Exception as failure:
+                # Exception text and tracebacks can carry credentials; log only the type.
+                logger.error(
+                    "Failed to record the outcome of a failed graph run: %s",
+                    type(failure).__name__,
+                )
             raise
         self.runtime.run_sync(self._end(call))
 
@@ -546,8 +550,12 @@ class InstrumentedGraph[Input, Output]:
         except BaseException as error:
             try:
                 await self._end(call, error, cancelled=isinstance(error, _CANCELLATIONS))
-            except Exception:
-                logger.exception("Failed to record the outcome of a failed graph run")
+            except Exception as failure:
+                # Exception text and tracebacks can carry credentials; log only the type.
+                logger.error(
+                    "Failed to record the outcome of a failed graph run: %s",
+                    type(failure).__name__,
+                )
             raise
         await self._end(call)
 
