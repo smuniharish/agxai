@@ -75,8 +75,8 @@ accepted. The prompt asks for all three fields. From the reply:
 `contributing_factors` and `supporting_evidence` always come from the
 structured engine. Input and output have size limits. Evidence and other
 captured text are untrusted; model instructions never authorize disclosure.
-Cross-field filtering normalizes Unicode and checks common encodings through
-at most three decoding layers. By default, any policy restriction withholds
+Cross-field filtering also checks common normalized and encoded forms of
+withheld values. By default, any policy restriction withholds
 the whole explanation and the model is not called. This prevents a model from
 inferring a restricted fact from the remaining fields. Setting
 `withhold_related=False` explicitly opts back into partial explanations, where

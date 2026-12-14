@@ -26,7 +26,7 @@ a backend never requires changing the runtime.
 | Capability | Implement | Inherited | Built-in providers |
 | --- | --- | --- | --- |
 | `ProvenanceStore` | `write`, `get`, `query`, `parents`, `children`, `delete_run` | `lineage`, `close`; checked by `agxai.testing.ProvenanceStoreContract` | `InMemoryProvenanceStore` (default); a [PostgreSQL store](../examples/postgres-store.md) in the examples |
-| `ObservabilityProvider` | `emit` | `flush`, `close` (no-ops) | `NoOpObservability` (default), `LangfuseObservability`, `OpenTelemetryObservability` |
+| `ObservabilityProvider` | `emit` | `flush`, `close` (no-ops); optional `delete_run` | `NoOpObservability` (default), `LangfuseObservability`, `OpenTelemetryObservability` |
 | `CapturePolicy` | `evaluate(event)` | | `DefaultCapturePolicy` (default) |
 | `PolicyProvider` | `evaluate(context)` | | `DefaultPolicyProvider` (default) |
 | `AttributionEngine` | `attribute(context)` | | `HybridAttribution` (default), `RuleBasedAttribution`, `EvidenceAttribution` |
@@ -49,6 +49,14 @@ evidence, decision, and memory record as it is created, and anything passed to
 `record_artifact`. Use one to persist them, index them for search, or forward
 them to a review queue. A plugin subclasses the `XAIPlugin` abstract base class
 and implements `record`; `flush` and `close` are optional hooks.
+
+A plugin or observability provider that can erase what it kept sets the class
+attribute `supports_run_deletion = True` and implements
+`async def delete_run(self, context) -> int`, deleting only the records of
+that application, tenant, and run and returning how many it deleted.
+`XAIRuntime.delete_run` calls it and reports the outcome; without the flag the
+runtime never calls it and reports the place as unable to delete. See
+[Deleting a run](storage.md#deleting-a-run).
 
 ```python
 from agxai import XAIPlugin, XAIRuntime

@@ -10,11 +10,15 @@ python examples/custom_framework.py
 ```
 
 The example wraps an async review agent, records evidence and a routing
-decision, and explains that decision to an auditor:
+decision, and explains that decision to an auditor. It then calls the agent
+with an invalid amount to show that the agent's own exception reaches the
+caller unchanged while the run is recorded as failed:
 
 ```text
 Route: REVIEW
 The routing decision selected 'REVIEW'.
+Agent error preserved: amount must be positive
+Failed run status: failed
 ```
 
 `AgentInstrumentor.instrument()` preserves the callable's input and return

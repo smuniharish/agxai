@@ -11,36 +11,40 @@ with no MCP-specific code.
 ```python
 from langchain.agents import create_agent
 from langchain_mcp_adapters.client import MultiServerMCPClient
+from langchain_mcp_adapters.tools import load_mcp_tools
 
 client = MultiServerMCPClient(
     {
         "playwright": {
             "command": "npx",
-            "args": ["-y", "@playwright/mcp@latest", "--headless", "--isolated"],
+            "args": ["-y", "@playwright/mcp@0.0.87", "--headless", "--isolated"],
             "transport": "stdio",
         }
     }
 )
-tools = await client.get_tools()
-
 runtime = XAIRuntime(XAIConfig(graph_id="mcp-browser-agent"))
-agent = runtime.instrument(create_agent(model, tools))
 
-with runtime.collect_runs() as runs:
-    result = await agent.ainvoke(
-        {
-            "messages": [
-                {
-                    "role": "user",
-                    "content": "Open https://example.com and report the page title.",
-                }
-            ]
-        }
-    )
+async with client.session("playwright") as session:
+    tools = await load_mcp_tools(session)
+    agent = runtime.instrument(create_agent(model, tools))
+    with runtime.collect_runs() as runs:
+        result = await agent.ainvoke(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Open https://example.com and report the page title.",
+                    }
+                ]
+            }
+        )
 ```
 
-`MultiServerMCPClient` is not a context manager. `get_tools()` returns the
-tools, and each call opens a session to the server.
+Pin the server version: `@latest` lets a new release change your tools without
+a change in your code. `client.session(...)` starts one server process for the
+block and stops it, with its browser, when the block exits, also on error.
+Without a session, `client.get_tools()` returns tools that each start a new
+server per call, so browser state does not carry from one call to the next.
 
 ## What is recorded
 
@@ -70,9 +74,14 @@ it. A server error records the call as `failed`, and a timeout records it as
 
 ## Tool results as evidence
 
-Tool arguments and results are not stored, because they often contain page
-content or personal data. When a result supports a decision, record what it
-showed as [evidence](../concepts/evidence.md), and point back to the call:
+The tool record itself keeps no arguments or results, because they often
+contain page content or personal data. The agent's `messages` state does
+contain them, and the default `CaptureMode.DELTA` records each state change.
+To keep page content out of the record entirely, set `capture_state` to
+`CaptureMode.SELECTIVE` with keys that exclude `messages`, or to
+`CaptureMode.NONE`; see [State capture](../../getting-started/configuration.md#state-capture).
+When a result supports a decision, record what it showed as
+[evidence](../concepts/evidence.md), and point back to the call:
 
 ```python
 await runtime.record_evidence(

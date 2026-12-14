@@ -39,6 +39,21 @@ records are unaffected.
 - `XAIConfig(capture_state=CaptureMode.CUSTOM)` without
   `custom_state_capture` is rejected when the config is built.
 
+### Added
+
+- `XAIRuntime.delete_run(DeleteRunRequest(context=...))` erases one finished
+  run from the runtime's own handles, the provenance store, and every plugin or
+  observability provider that declares `supports_run_deletion = True`. It
+  returns a `RunDeletionReport` listing each place as `COMPLETED`,
+  `UNSUPPORTED`, or `FAILED` (`DeletionStatus`); `complete` is true only when
+  every place deleted. A failing place never stops the others and is recorded
+  in `runtime.errors`; deletion is scoped to one application, tenant, and run
+  and is safe to repeat. `XAIPlugin` and `ObservabilityProvider` gain an
+  optional `delete_run(context)`; existing plugins and providers are reported
+  as unsupported and keep working unchanged. The built-in OpenTelemetry and
+  Langfuse adapters cannot delete exported data and report so. Tracing
+  backends, backups, and earlier exports are never erased by AGXAI.
+
 ### Fixed
 
 - `finish_run` is idempotent and retry-safe. The first call fixes the outcome
@@ -48,6 +63,39 @@ records are unaffected.
   and terminal events are never delivered twice. Concurrent calls wait for
   the call in progress, and a call with a different outcome raises
   `ValueError`. Retries are in-process only; AGXAI provides no durable outbox.
+- Credential redaction treats mapping keys like free-text assignments. Keys
+  such as `AWS_SECRET_ACCESS_KEY`, `secret-access-key`, `GITHUB_PAT`, and
+  `personal_access_token` are now redacted in every captured mapping (state,
+  state changes, metadata, factor values, interrupts, resume answers, and
+  source and document metadata), in any case and with `-` or `_` separators,
+  and a decision factor with such a name keeps no value. Ordinary names such as
+  `monkey` or `keyboard` are not affected.
+- `FrameworkInstrumentor.capture` and `capture_sync` re-raise the application's
+  original exception, with its traceback, when recording the failed run also
+  fails, in every failure mode, including for cancellation and
+  `KeyboardInterrupt`. The recording error is added to `runtime.errors` and
+  logged by type only, and the run stays `running` so `finish_run` can be
+  retried. The LangGraph integration now also adds that error to
+  `runtime.errors` instead of only logging it.
+
+### Documentation
+
+- Architecture pages describe public contracts and guarantees; internal
+  implementation mechanics (module layout, concurrency helpers, filter limits)
+  were removed. `storage.md` documents what `delete_run` erases in each place
+  and what stays the deployment's responsibility.
+- The Agent Skill API reference states that recording methods return the
+  shared immutable record (no copy is made) and lists corrected provider and
+  store signatures. A test checks the documented signatures against the code.
+- The MCP example pins `@playwright/mcp@0.0.87` instead of `@latest`, runs
+  all tool calls in one MCP session that is closed on exit, and documents the
+  Node.js, browser, and key requirements. It runs in CI against a mocked MCP
+  boundary; [Testing](https://agxai.readthedocs.io/en/latest/development/testing/) lists how every example is
+  tested. The MCP guide now states that the default state capture records the
+  agent's messages, including tool arguments and results.
+- The public API test discovers every exported AGXAI-owned class and function,
+  including inherited methods, and fails if an operation takes more than one
+  request object, with named exemptions for framework-required signatures.
 
 ### Dependencies
 

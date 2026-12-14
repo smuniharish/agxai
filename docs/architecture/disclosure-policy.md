@@ -55,11 +55,9 @@ applies to public documentation.
   and only accepts already approved structured sentences afterwards. Its prompt
   contains only the approved summary and reasons, schema, and fixed instructions;
   it does not send extra evidence, metadata, or policy details.
-- Cross-field filtering checks Unicode normalization, invisible format characters,
-  common URL/HTML/character escapes, Base64 (including URL-safe), and hexadecimal
-  text through at most three decoding layers. For withheld values with at least
-  eight alphanumeric characters, it also checks separator-stripped forms.
-  Text over 65,536 characters, including normalized text, fails closed.
+- Cross-field filtering also recognizes withheld values in common normalized,
+  escaped, and encoded forms, not only verbatim. Text too large to check
+  fails closed: no explanation is returned.
 - Built-in engines do not deliberately include raw content or private memory
   in explanations or model prompts. They may inspect private memory
   identifiers and references when filtering known restricted values.
@@ -81,9 +79,11 @@ applies to public documentation.
 - **Secure the backends.** Access control, encryption at rest, and retention in
   your database and tracing tools remain your responsibility.
 - **Enforce retention.** How long records are kept is your decision. Erase one
-  run with `await store.delete_run(context)`, from an erasure request or a
-  retention job; see [Storage](storage.md#the-base-class). The runtime
-  evaluates capture (`PolicyAction.CAPTURE`) and exposure
-  (`PolicyAction.EXPOSE`) policies only, and never deletes records itself.
+  run with `await runtime.delete_run(DeleteRunRequest(context=...))`, from an
+  erasure request or a retention job, and check that the report is complete;
+  places that cannot delete, such as tracing backends, must be erased there.
+  See [Deleting a run](storage.md#deleting-a-run). The runtime evaluates
+  capture (`PolicyAction.CAPTURE`) and exposure (`PolicyAction.EXPOSE`)
+  policies only, and never deletes records on its own.
 
 See [Security](../security.md) for deployment guidance.

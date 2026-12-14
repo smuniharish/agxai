@@ -35,10 +35,10 @@ Every store must keep three promises:
 - **Stable order.** Results come back in the same order every time, by
   timestamp, then event sequence, then ID.
 
-`delete_run` is how a deployment honors erasure requests and retention
-windows: call it with the context of a finished run, for example the
-`context` of an `Execution` returned by `query`. Deleting is idempotent, so a
-retention job can safely retry.
+`ProvenanceStore.delete_run` erases one run from this store only. To erase a
+run everywhere `agxai` can reach, use the runtime; see
+[Deleting a run](#deleting-a-run). Deleting is idempotent, so a retention job
+can safely retry.
 
 Because the lineage walk lives in the base class, every store returns lineage
 with the same semantics.
@@ -56,6 +56,62 @@ with the same semantics.
 It keeps records until `delete_run` removes them or the process exits, which
 suits development, tests, and explaining runs within the same process. It is
 not durable storage.
+
+## Deleting a run
+
+A run's records reach more than one place. The store keeps executions,
+events, and provenance links. Plugins receive evidence, decisions, memory,
+attribution, and explanations, and may persist them anywhere. The
+observability provider forwards events to a tracing backend. The `Run` handle
+holds the records in memory.
+
+`XAIRuntime.delete_run` asks each of these places to delete one run and
+reports what each one did:
+
+```python
+from agxai import DeleteRunRequest
+
+report = await runtime.delete_run(DeleteRunRequest(context=run.execution.context))
+if not report.complete:
+    for item in report.failed + report.unsupported:
+        print(item.sink, item.name, item.status, item.error)
+```
+
+The request is scoped by application, tenant, and run ID; it never touches
+another tenant, application, or run. The report has one `SinkDeletion` per
+place, with one of three outcomes:
+
+| Status | Meaning | `deleted` |
+| --- | --- | --- |
+| `COMPLETED` | The place deleted the run's records | How many it deleted (`0` when nothing was left) |
+| `UNSUPPORTED` | The place cannot delete; its records remain | `None` |
+| `FAILED` | Deletion was attempted and raised, timed out, or returned an invalid count; records may remain | `None`; `error` holds the exception type |
+
+`report.complete` is true only when every place completed. A failure in one
+place never stops the others and never raises, whatever the failure mode, so
+a partial deletion is always visible in the report and in `runtime.errors`.
+Retry the same request until it completes; each place deletes only that run.
+
+| Place | Deletes? |
+| --- | --- |
+| Runtime (`Run` handles) | Always. Finished handles of the run lose their recorded records and stop accepting new ones. |
+| Provenance store | Always; `delete_run` is part of the store contract. |
+| Plugin | Only when the plugin sets `supports_run_deletion = True` and implements `delete_run(context)`. Otherwise `UNSUPPORTED`. |
+| Observability provider | Only when the provider sets `supports_run_deletion = True` and implements `delete_run(context)`. The bundled OpenTelemetry and Langfuse adapters report `UNSUPPORTED`: exported spans and traces live in the backend and must be erased there. `NoOpObservability` keeps nothing and reports `0`. |
+
+Some limits always apply:
+
+- **Finish the run first.** Deleting a run that has not finished raises
+  `ValueError`, so that finishing cannot write its records again.
+- **Copies you already hold are yours.** Records the application read from a
+  `Run`, a query, or an explanation are ordinary Python objects; `agxai`
+  cannot invalidate them.
+- **Backends keep their own copies.** Backups, replicas, exports, tracing
+  retention, and data a plugin sent elsewhere are outside the report. Configure
+  retention and erasure in each backend.
+- **No transaction across places.** Each place deletes independently, and
+  there is no durable outbox; a crash mid-request leaves the places that were
+  not reached unchanged, and a retry finishes them.
 
 ## Using a database
 

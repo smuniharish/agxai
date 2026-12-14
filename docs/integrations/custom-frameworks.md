@@ -48,7 +48,17 @@ failed, or cancelled and re-raise application exceptions. They restore the
 previous context on exit. Nested calls using the same runtime reuse the
 outer run rather than duplicating it; independent concurrent calls get separate
 runs. `runtime.collect_runs()` captures these runs just as it does for LangGraph.
-Instrumentation failures follow the runtime's configured failure mode.
+
+The application's exception always wins. When the wrapped call raises and
+recording its outcome also fails, under any failure mode, the helpers
+re-raise the original exception object with its traceback, chain nothing onto
+it, and keep the recording failure in `runtime.errors`; only the failure's type
+is logged. Cancellation, `KeyboardInterrupt`, and `GeneratorExit` propagate the
+same way and are recorded as cancelled. A run whose outcome could not be
+stored stays `RUNNING`, so a later `finish_run` can retry it. When the wrapped
+call succeeds, a recording failure follows the runtime's configured failure
+mode: logged under `FAIL_OPEN`, raised as `XAIInstrumentationError` under
+`FAIL_CLOSED` and `STRICT`.
 
 `XAIRuntime.instrument()` is specifically the lazy LangGraph convenience;
 custom instrumentors are called explicitly and are not auto-discovered or

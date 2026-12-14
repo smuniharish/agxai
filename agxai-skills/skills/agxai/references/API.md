@@ -51,7 +51,11 @@ Instrumentation and runs:
 
 Every method is a coroutine that takes exactly one request model, records into
 `current_run` (set it with `activate_run(run)` outside an instrumented call),
-and returns the record it created, as a copy: changing it never changes the run. Request models are
+and returns the immutable record it created. That same object is what the
+run's collections (`run.evidence`, `run.decisions`, `run.artifacts`) hold, so no
+defensive copy is made or needed. Records cannot be mutated; use
+`record.model_copy(update={...})` to get a validated changed copy, which does
+not change the run. Only the runtime changes a run. Request models are
 deeply immutable Pydantic models that reject unknown fields and non-finite
 numbers. Collection fields accept any sequence and store a tuple; nested values
 are frozen `DecisionFactorInput`, `RetrievedDocumentInput`, and
@@ -73,7 +77,7 @@ are importable from `agxai`.
 | `record_node(NodeExecutionInput)` | `node_id`, `status`, `started_at`, `ended_at`, `attempt`, `parent_node_id`, `metadata` | A node execution, for manual runs. |
 | `record_state_delta(StateDeltaInput)` | `node_id`, `before`, `after`, `metadata` | A state change, filtered by the capture mode, for manual runs. |
 | `record_checkpoint(CheckpointInput)` | `checkpoint_id`, `parent_checkpoint_id`, `restored`, `metadata` | A checkpoint link, for manual runs or with `capture_checkpoints=False`. |
-| `record_artifact(artifact)` | an `AttributionResult`, `Explanation`, or `PolicyDecision` from this run | Keep a sanitized copy on the run and deliver it to plugins. The only method that takes a canonical model: these records are already complete. Raises `TypeError` for evidence, decisions, or memory, which have their own methods. |
+| `record_artifact(artifact)` | an `AttributionResult`, `Explanation`, or `PolicyDecision` from this run | Keep the sanitized record on the run and deliver it to plugins; the sanitized record is returned. The only method that takes a canonical model: these records are already complete. Raises `TypeError` for evidence, decisions, or memory, which have their own methods. |
 
 Explaining:
 
@@ -90,6 +94,7 @@ Providers and lifecycle:
 | `register(provider)` | Replace the provider of every capability the provider subclasses, for example `runtime.register(MyPolicy())`. |
 | `registry` | The `Registry`; `registry.require(ProvenanceStore)` returns the active store. |
 | `errors` | The last 100 instrumentation errors, newest last. |
+| `delete_run(DeleteRunRequest(context=...)) -> RunDeletionReport` | Delete one finished run from the runtime's handles, the store, and every plugin or observability provider that supports deletion. Reports each place as `COMPLETED`, `UNSUPPORTED`, or `FAILED`; never raises for a sink failure. `report.complete` is true only when every place deleted. Tracing backends, backups, and exports are not erased. |
 | `flush()` | Flush the observability provider and plugins. |
 | `close()` | Flush, then close the store, the observability provider, and plugins. Call it at shutdown. |
 
@@ -189,15 +194,17 @@ subclasses, and `register` raises `TypeError` when it subclasses none.
 | Capability | Default | Contract |
 | --- | --- | --- |
 | `ProvenanceStore` | `InMemoryProvenanceStore` | Implement `write`, `get`, `query`, `parents`, `children`, `delete_run`; `lineage` and `close` are inherited. Verify with `agxai.testing.ProvenanceStoreContract`. |
-| `ObservabilityProvider` | `NoOpObservability` | Implement `async emit(event)`; `flush` and `close` are optional. Built in: `LangfuseObservability(client=None, *, owns_client=False)`, `OpenTelemetryObservability(tracer=None, *, tracer_provider=None, owns_provider=False)` |
-| `PolicyProvider` | `DefaultPolicyProvider` | Implement `async evaluate(context: ExplanationContext, action: PolicyAction) -> PolicyDecision` |
+| `ObservabilityProvider` | `NoOpObservability` | Implement `async emit(event)`; `flush` and `close` are optional; set `supports_run_deletion = True` and implement `async delete_run(context) -> int` to take part in `XAIRuntime.delete_run`. Built in: `LangfuseObservability(*, client=None, owns_client=False)`, `OpenTelemetryObservability(*, tracer=None, tracer_provider=None, owns_provider=False)` |
+| `PolicyProvider` | `DefaultPolicyProvider` | Implement `async evaluate(context: ExplanationContext) -> PolicyDecision`, returning the `EXPOSE` decision for `context.audience` |
 | `CapturePolicy` | `DefaultCapturePolicy` | Implement `async evaluate(event: CanonicalEvent) -> PolicyDecision`; `allowed=False` drops the event. |
 | `AttributionEngine` | `HybridAttribution` | Implement `async attribute(context) -> AttributionResult`. Also built in: `RuleBasedAttribution`, `EvidenceAttribution` |
-| `ExplanationEngine` | `StructuredExplanationEngine` | Implement `async explain(context) -> Explanation`; set `requires_llm = True` if it calls a model. Also built in: `LLMExplanationEngine(model, *, enabled=False, timeout=30.0)`, which also needs `XAIConfig(llm_explanation_enabled=True)` |
+| `ExplanationEngine` | `StructuredExplanationEngine` | Implement `async explain(context) -> Explanation`; set `requires_llm = True` if it calls a model. Also built in: `LLMExplanationEngine(*, model=None, enabled=False, timeout=30.0)`, which also needs `XAIConfig(llm_explanation_enabled=True)` |
 
 `XAIPlugin` subclasses, added with `runtime.plugins.add(plugin)`, receive every
 evidence, decision, and memory record through `async record(artifact)`;
-`flush()` and `close()` are optional hooks.
+`flush()` and `close()` are optional hooks. A plugin that persists records sets
+`supports_run_deletion = True` and implements `async delete_run(context) -> int`
+so that `XAIRuntime.delete_run` can erase them.
 
 An exposure `PolicyDecision` withholds the complete explanation by default
 when it restricts a field beyond built-in raw-content/private-memory

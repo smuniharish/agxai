@@ -23,6 +23,10 @@ class FrameworkInstrumentor[Target, Instrumented](ABC):
     or `capture_sync`. Those helpers activate a run for `record_*` calls, persist
     its outcome, and reuse the active run for nested calls of the same runtime.
     They do not change the wrapped application's result or suppress its errors.
+    When the application raises and recording its outcome also fails, the
+    application's exception propagates unchanged and the recording failure is
+    kept in ``runtime.errors``. When the application succeeds, a recording
+    failure follows the configured failure mode.
     Framework-specific callbacks can record nodes, tools, and other artifacts
     through the runtime's public methods.
     """
@@ -48,11 +52,14 @@ class FrameworkInstrumentor[Target, Instrumented](ABC):
             try:
                 yield run
             except BaseException as error:
-                await self.runtime.finish_run(
-                    FinishRunRequest(
-                        run=run, error=error, cancelled=isinstance(error, _CANCELLATIONS)
+                try:
+                    await self.runtime.finish_run(
+                        FinishRunRequest(
+                            run=run, error=error, cancelled=isinstance(error, _CANCELLATIONS)
+                        )
                     )
-                )
+                except Exception as failure:
+                    self.runtime._note_failure(failure)
                 raise
             else:
                 await self.runtime.finish_run(FinishRunRequest(run=run))
@@ -70,13 +77,16 @@ class FrameworkInstrumentor[Target, Instrumented](ABC):
             try:
                 yield run
             except BaseException as error:
-                self.runtime.run_sync(
-                    self.runtime.finish_run(
-                        FinishRunRequest(
-                            run=run, error=error, cancelled=isinstance(error, _CANCELLATIONS)
+                try:
+                    self.runtime.run_sync(
+                        self.runtime.finish_run(
+                            FinishRunRequest(
+                                run=run, error=error, cancelled=isinstance(error, _CANCELLATIONS)
+                            )
                         )
                     )
-                )
+                except Exception as failure:
+                    self.runtime._note_failure(failure)
                 raise
             else:
                 self.runtime.run_sync(self.runtime.finish_run(FinishRunRequest(run=run)))

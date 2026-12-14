@@ -64,7 +64,7 @@ instructions. It must copy the summary and select only complete approved
 reasons; no separate evidence, metadata, or policy details are sent. Free-form
 paraphrases and model disclosure notes are rejected. When a policy restricts
 any field, the default is to withhold the whole explanation and skip the model.
-If `withhold_related=False` explicitly opts into partial disclosure, Unicode
-normalization and common encoding checks (at most three decoding layers) do not
+If `withhold_related=False` explicitly opts into partial disclosure, checks for
+common normalized and encoded forms do not
 detect every semantic inference or arbitrary encoding. An invalid or late reply raises
 `XAIInstrumentationError`, so keep a structured fallback.

@@ -47,22 +47,19 @@ facts. See [Runtime](runtime.md) for behavior and failure handling.
 - **Replaceable everything.** Every capability has a small contract and a
   working default, so a backend can be swapped without touching the runtime.
 
-## Package layout
+## Importing
 
-| Module | Contents |
-| --- | --- |
-| `agxai.core` | Canonical models and capability base classes |
-| `agxai.runtime` | `XAIRuntime`, `Run`, `Registry`, `XAIInstrumentationError`, `RUN_ID_METADATA_KEY` |
-| `agxai.integrations` | `FrameworkInstrumentor` ABC (no framework dependencies) |
-| `agxai.integrations.langgraph` | Optional `LangGraphInstrumentor`, `InstrumentedGraph`, and callback handlers |
-| `agxai.policy` | Redaction, `DefaultCapturePolicy`, `DefaultPolicyProvider` |
-| `agxai.attribution` | `HybridAttribution`, `RuleBasedAttribution`, `EvidenceAttribution` |
-| `agxai.explanation` | `StructuredExplanationEngine`, `LLMExplanationEngine` |
-| `agxai.storage` | The `ProvenanceStore` base class, `InMemoryProvenanceStore`, `StoreFilter` |
-| `agxai.observability` | OpenTelemetry, Langfuse, and no-op adapters |
-| `agxai.plugins` | `XAIPlugin`, `PluginManager` |
+Import the runtime, canonical models, request models, and capability base
+classes from the top-level `agxai` package. Optional framework integrations
+live in their own modules, such as `agxai.integrations.langgraph`, so the core
+package imports no framework. The [API reference](../api/index.md) lists every
+public class and function.
 
-Core classes are importable from the top-level `agxai` package; optional
-framework classes are imported from their integration modules.
-The [API reference](../api/index.md) lists every
-public class and function with the module it lives in.
+## Security guarantees and limits
+
+Captured values are redacted on a best-effort basis, explanations are filtered
+per audience or not returned, and records are scoped to an application,
+tenant, and run. AGXAI does not authenticate audiences, classify every kind of
+sensitive data, secure your backends, or erase data that external backends
+already hold. See [Disclosure policy](disclosure-policy.md),
+[Deleting a run](storage.md#deleting-a-run), and [Security](../security.md).

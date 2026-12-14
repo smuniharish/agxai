@@ -12,7 +12,7 @@ from _thread import LockType  # noqa: TC003 - pydantic resolves `Run` annotation
 from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, InstanceOf
@@ -32,6 +32,12 @@ from agxai.core.contracts import (
     ObservabilityProvider,
     PolicyProvider,
     ProvenanceStore,
+)
+from agxai.core.deletion import (
+    DeleteRunRequest,
+    DeletionStatus,
+    RunDeletionReport,
+    SinkDeletion,
 )
 from agxai.core.inputs import (
     CheckpointInput,
@@ -92,7 +98,7 @@ from agxai.explanation.engines import (
     _validate_context,
 )
 from agxai.observability import NoOpObservability
-from agxai.plugins import PluginManager, SemanticArtifact
+from agxai.plugins import PluginManager, SemanticArtifact, XAIPlugin
 from agxai.policy import (
     REDACTED,
     DefaultCapturePolicy,
@@ -238,6 +244,22 @@ class Run:
             value = self._sequence
             self._sequence += 1
             return value
+
+    def _erase(self) -> None:
+        """Drop the run's records, keeping only its identity, status, and timing."""
+        with self._lock:
+            execution = self._current()
+            self._execution = Execution(
+                context=execution.context,
+                status=execution.status,
+                started_at=execution.started_at,
+                ended_at=execution.ended_at,
+                continuation_of=execution.continuation_of,
+            )
+            for records in (self._artifacts, self._evidence, self._decisions):
+                records.clear()
+            self._views.clear()
+            self._added.clear()
 
 
 @dataclass(slots=True, eq=False)
@@ -1342,6 +1364,118 @@ class XAIRuntime:
             )
         )
 
+    async def delete_run(self, request: DeleteRunRequest) -> RunDeletionReport:
+        """Ask every sink that received the run's records to delete them, and report each outcome.
+
+        The sinks are the registered `ProvenanceStore`, each plugin, the
+        registered `ObservabilityProvider`, and the `Run` handles this runtime
+        still holds. Only records of the context's application, tenant, and run
+        are deleted. A sink's failure does not stop the others: it is reported
+        as ``FAILED``, logged by exception type, and added to `errors`, in every
+        failure mode. Plugins and providers that cannot delete are reported as
+        ``UNSUPPORTED``, and their copies remain. Repeating the request is safe,
+        and retries the sinks that failed.
+
+        `Run` handles of the run lose their records and stop being owned by
+        this runtime, so nothing more can be recorded into the run and its
+        decisions can no longer be explained. Records the application already
+        read from a handle are its own and are not affected. Backups, exports,
+        and copies made by a backend are outside the report.
+
+        Raises:
+            RuntimeError: If the runtime is closed.
+            ValueError: If a run being deleted has not finished; finish it first,
+                so that finishing cannot write its records again.
+        """
+        self._ensure_open()
+        context = request.context
+        key = (context.application_id, context.tenant_id, context.run_id)
+        with self._run_lock:
+            handles = [
+                run
+                for run, scope in self._run_scopes.items()
+                if (scope[0], scope[1], scope[3]) == key
+            ]
+            if any(run.execution.ended_at is None for run in handles):
+                raise ValueError("finish the run before deleting it")
+            for run in handles:
+                del self._run_scopes[run]
+            for decision_id, run in list(self._decision_runs.items()):
+                if run in handles:
+                    del self._decision_runs[decision_id]
+        for run in handles:
+            run._erase()
+        results = [
+            SinkDeletion(
+                sink="runtime",
+                name=type(self).__name__,
+                status=DeletionStatus.COMPLETED,
+                deleted=len(handles),
+            )
+        ]
+        store = self.registry.get(ProvenanceStore)
+        if store is not None:
+            results.append(await self._delete_from("store", store, True, context))
+        # Plugins are asked one at a time, so each outcome is attributable.
+        for plugin in self.plugins.plugins:
+            outcome = await self._delete_from(
+                "plugin", plugin, plugin.supports_run_deletion, context
+            )
+            results.append(outcome)
+        observer = self.registry.get(ObservabilityProvider)
+        if observer is not None:
+            results.append(
+                await self._delete_from(
+                    "observability", observer, observer.supports_run_deletion, context
+                )
+            )
+        return RunDeletionReport(
+            application_id=context.application_id,
+            tenant_id=context.tenant_id,
+            run_id=context.run_id,
+            results=tuple(results),
+        )
+
+    async def _delete_from(
+        self,
+        sink: Literal["store", "plugin", "observability"],
+        provider: ProvenanceStore | XAIPlugin | ObservabilityProvider,
+        supported: bool,
+        context: ExecutionContext,
+    ) -> SinkDeletion:
+        name = type(provider).__name__
+        if not supported:
+            return SinkDeletion(sink=sink, name=name, status=DeletionStatus.UNSUPPORTED)
+        with self._lifecycle_lock:
+            closed = self._closed
+            if not closed:
+                self._active_operations += 1
+        if closed:
+            # Shutdown began during the request: this sink was not asked, so its records remain.
+            return SinkDeletion(
+                sink=sink, name=name, status=DeletionStatus.FAILED, error="RuntimeError"
+            )
+        try:
+            with operation_scope(self):
+                async with asyncio.timeout(self.config.operation_timeout_seconds):
+                    deleted = await provider.delete_run(context)
+            if type(deleted) is not int or deleted < 0:
+                raise TypeError("delete_run must return a non-negative int")
+        except Exception as error:
+            self._errors.append(error)
+            logger.warning(
+                "agxai run deletion failed in %s %s: %s", sink, name, type(error).__name__
+            )
+            return SinkDeletion(
+                sink=sink, name=name, status=DeletionStatus.FAILED, error=type(error).__name__
+            )
+        finally:
+            with self._lifecycle_lock:
+                self._active_operations -= 1
+                if self._active_operations == 0 and self._drained is not None:
+                    self._drained.set_result(None)
+        return SinkDeletion(sink=sink, name=name, status=DeletionStatus.COMPLETED, deleted=deleted)
+
     async def flush(self) -> None:
         """Flush the observability provider and every plugin as one in-flight operation.
 
@@ -1634,6 +1768,17 @@ class XAIRuntime:
                     self._active_operations -= 1
                     if self._active_operations == 0 and self._drained is not None:
                         self._drained.set_result(None)
+
+    def _note_failure(self, error: Exception) -> None:
+        """Keep a failure that cannot be raised because another error is propagating.
+
+        A failure the failure mode already recorded, directly or as the cause of
+        the error it raised, is not recorded twice.
+        """
+        if not any(item is error or item is error.__cause__ for item in self._errors):
+            self._errors.append(error)
+        # Exception text and tracebacks can carry credentials; log only the type.
+        logger.error("Failed to record the outcome of a failed run: %s", type(error).__name__)
 
     def _handle_failure(self, error: Exception) -> None:
         self._errors.append(error)

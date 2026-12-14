@@ -10,6 +10,7 @@ from .contracts import (
     ProvenanceStore,
     StoreQuery,
 )
+from .deletion import DeleteRunRequest, DeletionStatus, RunDeletionReport, SinkDeletion
 from .inputs import (
     CheckpointInput,
     DecisionFactorInput,
@@ -97,6 +98,8 @@ __all__ = [
     "DecisionFactorInput",
     "DecisionInput",
     "DecisionType",
+    "DeleteRunRequest",
+    "DeletionStatus",
     "Evidence",
     "EvidenceInput",
     "EvidenceReference",
@@ -139,7 +142,9 @@ __all__ = [
     "RetrievalInput",
     "RetrievedDocument",
     "RetrievedDocumentInput",
+    "RunDeletionReport",
     "RunInterrupt",
+    "SinkDeletion",
     "SourceReference",
     "SourceReferenceInput",
     "StartRunRequest",

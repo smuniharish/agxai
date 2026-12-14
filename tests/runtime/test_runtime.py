@@ -870,6 +870,117 @@ async def test_nested_values_supplied_by_the_caller_are_redacted() -> None:
     assert retrieval.documents[0].metadata == {"cookie": REDACTED, "lang": "en"}
 
 
+async def test_cloud_credential_keys_never_reach_any_sink() -> None:
+    plugin = RecordingPlugin()
+    observability = RecordingObservability()
+    runtime = runtime_with(plugin)
+    runtime.register(observability)
+    secrets = {
+        "factor": "SINK-FACTOR-0301",
+        "factor_meta": "SINK-FACTORMETA-0302",
+        "decision_meta": "SINK-DECMETA-0303",
+        "evidence_meta": "SINK-EVMETA-0304",
+        "source_meta": "SINK-SRCMETA-0305",
+        "document_meta": "SINK-DOCMETA-0306",
+        "before": "SINK-BEFORE-0307",
+        "after": "SINK-AFTER-0308",
+        "resume": "SINK-RESUME-0309",
+        "interrupt": "SINK-INTERRUPT-0310",
+        "context_meta": "SINK-CTXMETA-0311",
+        "text": "SINK-TEXT-0312",
+        "memory_meta": "SINK-MEMMETA-0313",
+    }
+    caller_metadata = {"nested": {"AWS_SECRET_ACCESS_KEY": secrets["decision_meta"]}}
+    run = await runtime.start_run(
+        StartRunRequest(
+            context=runtime.context_from_config(
+                {"metadata": {"GITHUB_PAT": secrets["context_meta"]}}
+            )
+        )
+    )
+
+    with runtime.activate_run(run):
+        await runtime.record_evidence(
+            EvidenceInput(
+                evidence_type="tool_result",
+                summary=f"export AWS_SECRET_ACCESS_KEY={secrets['text']}",
+                metadata={"items": [{"GITHUB_PAT": secrets["evidence_meta"]}]},
+                source=SourceReferenceInput(
+                    source_id="s3",
+                    source_type="api",
+                    metadata={"aws-secret-access-key": secrets["source_meta"]},
+                ),
+            )
+        )
+        decision = await runtime.record_decision(
+            DecisionInput(
+                selected_action="ESCALATE",
+                metadata=caller_metadata,
+                factors=[
+                    DecisionFactorInput(name="AWS_SECRET_ACCESS_KEY", value=secrets["factor"]),
+                    DecisionFactorInput(
+                        name="risk",
+                        value=0.4,
+                        metadata={"GitHub-PAT": secrets["factor_meta"]},
+                    ),
+                ],
+            )
+        )
+        await runtime.record_retrieval(
+            RetrievalInput(
+                retriever_id="kb",
+                documents=[
+                    RetrievedDocumentInput(
+                        document_id="d1",
+                        metadata={"nested": {"GITHUB_PAT": secrets["document_meta"]}},
+                    )
+                ],
+            )
+        )
+        await runtime.record_memory(
+            MemoryInput(
+                memory_id="m",
+                operation=MemoryOperation.READ,
+                metadata={"AWS_SECRET_ACCESS_KEY": secrets["memory_meta"]},
+            )
+        )
+        await runtime.record_state_delta(
+            StateDeltaInput(
+                node_id="n",
+                before={"config": {"AWS_SECRET_ACCESS_KEY": secrets["before"]}},
+                after={"config": {"AWS_SECRET_ACCESS_KEY": secrets["after"]}},
+            )
+        )
+        await runtime.record_human_interaction(
+            HumanInteractionInput(
+                interaction_type="resume",
+                metadata={"answer": {"github_pat": secrets["resume"]}},
+            )
+        )
+    await runtime.finish_run(
+        FinishRunRequest(
+            run=run,
+            interrupts=(
+                RunInterrupt(id="i1", value={"AWS_SECRET_ACCESS_KEY": secrets["interrupt"]}),
+            ),
+        )
+    )
+
+    captured = [
+        run.execution.model_dump_json(),
+        *(item.model_dump_json() for item in run.artifacts),
+        *(item.model_dump_json() for item in plugin.artifacts),
+        *(item.model_dump_json() for item in observability.events),
+        *(item.model_dump_json() for item in await stored(runtime)),
+    ]
+    assert plugin.artifacts
+    assert observability.events
+    for name, secret in secrets.items():
+        assert all(secret not in dump for dump in captured), name
+    assert decision.factors[0].value == REDACTED
+    assert caller_metadata["nested"]["AWS_SECRET_ACCESS_KEY"] == secrets["decision_meta"]
+
+
 async def test_recording_requires_a_run() -> None:
     runtime = make_runtime()
 

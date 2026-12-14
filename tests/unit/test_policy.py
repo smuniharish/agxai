@@ -513,3 +513,88 @@ def test_model_sanitization_rejects_excessively_nested_members() -> None:
 
     with pytest.raises(ValueError, match="failed validation or sanitization"):
         sanitize_model(_Member(items=nested))
+
+
+# Credential names must be recognized the same way as keys, nested keys, list members,
+# and text assignments; each case uses its own secret so a leak is attributable.
+@pytest.mark.parametrize(
+    ("payload", "secret"),
+    [
+        ({"AWS_SECRET_ACCESS_KEY": "AWS-SECRET-0001"}, "AWS-SECRET-0001"),
+        ({"GITHUB_PAT": "GH-PAT-0002"}, "GH-PAT-0002"),
+        ({"nested": {"AWS_SECRET_ACCESS_KEY": "NESTED-AWS-0003"}}, "NESTED-AWS-0003"),
+        ({"items": [{"GITHUB_PAT": "LISTED-PAT-0004"}]}, "LISTED-PAT-0004"),
+        ({"aws_secret_access_key": "LOWER-AWS-0005"}, "LOWER-AWS-0005"),
+        ({"Aws-Secret-Access-Key": "HYPHEN-AWS-0006"}, "HYPHEN-AWS-0006"),
+        ({"awsSecretAccessKey": "CAMEL-AWS-0007"}, "CAMEL-AWS-0007"),
+        ({"PROD_AWS_SECRET_ACCESS_KEY": "PREFIX-AWS-0008"}, "PREFIX-AWS-0008"),
+        ({"github-pat": "HYPHEN-PAT-0009"}, "HYPHEN-PAT-0009"),
+        ({"personal_access_token": "PAT-LONG-0010"}, "PAT-LONG-0010"),
+        ({"headers.secret_access_key": "DOTTED-AWS-0011"}, "DOTTED-AWS-0011"),
+    ],
+)
+def test_credential_mapping_keys_never_keep_their_values(payload: dict, secret: str) -> None:
+    before = json.dumps(payload)
+
+    sanitized = sanitize_value(payload)
+
+    assert secret not in json.dumps(sanitized)
+    assert REDACTED in json.dumps(sanitized)
+    assert json.dumps(payload) == before
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "AWS_SECRET_ACCESS_KEY",
+        "aws-secret-access-key",
+        "secretAccessKey",
+        "GITHUB_PAT",
+        "github_pat",
+        "CI_GITHUB_PAT",
+        "GitHubPat",
+        "GitHub-PAT",
+        "personal-access-token",
+    ],
+)
+def test_cloud_and_forge_credential_names_are_sensitive(key: str) -> None:
+    assert is_sensitive_key(key)
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["monkey", "keyboard", "primary_key", "sort_key", "key", "api_key_id", "patch", "pattern"],
+)
+def test_key_like_business_fields_are_not_sensitive(key: str) -> None:
+    assert not is_sensitive_key(key)
+    assert sanitize_value({key: "visible-value"}) == {key: "visible-value"}
+
+
+def test_credential_assignments_in_free_text_match_the_key_rules() -> None:
+    text = (
+        "deploy failed: AWS_SECRET_ACCESS_KEY=TEXT-AWS-0101 "
+        "github-pat: TEXT-PAT-0102 personal_access_token=TEXT-PAT-0103 keyboard=qwerty"
+    )
+
+    sanitized = sanitize_value(text)
+
+    assert isinstance(sanitized, str)
+    for secret in ("TEXT-AWS-0101", "TEXT-PAT-0102", "TEXT-PAT-0103"):
+        assert secret not in sanitized
+    assert "keyboard=qwerty" in sanitized
+
+
+def test_direct_redactor_handles_cloud_credentials_in_every_shape() -> None:
+    redactor = Redactor()
+    payload = {
+        "config": {"AWS_SECRET_ACCESS_KEY": "REDACTOR-AWS-0201"},
+        "list": [{"GITHUB_PAT": "REDACTOR-PAT-0202"}],
+        "log": "GITHUB_PAT=REDACTOR-PAT-0203",
+    }
+
+    for result in (redactor.value(payload), redactor.mapping(payload)):
+        dumped = json.dumps(result)
+        assert "REDACTOR-AWS-0201" not in dumped
+        assert "REDACTOR-PAT-0202" not in dumped
+        assert "REDACTOR-PAT-0203" not in dumped
+    assert payload["config"]["AWS_SECRET_ACCESS_KEY"] == "REDACTOR-AWS-0201"

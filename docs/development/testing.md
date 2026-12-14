@@ -115,6 +115,15 @@ LangChain `GenericFakeChatModel` that accepts tool binding and replays the
 replies a real model would give. The live variants above then only confirm
 that a real provider behaves the same way.
 
+### How each example is tested
+
+| Example | In every normal run | Needs for a real run |
+| --- | --- | --- |
+| `custom_framework.py`, `minimal_langgraph.py`, `fraud_review.py`, `retrieval_and_tools.py`, `canonical_model_gallery.py`, `failure_modes.py`, `human_in_the_loop.py`, `multi_agent_retry_correlation.py`, `explanation_disclosure_matrix.py` | Executed as written | Nothing |
+| `create_agent_decision_explanation.py`, `create_agent_inside_node.py`, `deepagents_agent.py` | Executed with a scripted model | A model API key (live suite above) |
+| `mcp_playwright_tool_agent.py` | Executed with the MCP client, tools, and model mocked | Node.js 20+, a browser, network access, and a model API key; run manually as described in [MCP tools](../examples/mcp-tools.md#testing) |
+| `postgres_store.py` | Its store class is tested against a fake connection pool; the script itself is not run | A PostgreSQL server (`XAI_TEST_POSTGRES_DSN`) |
+
 To run PostgreSQL and an OpenTelemetry Collector locally with Docker or Podman,
 first save this collector configuration as `otel.yaml`:
 

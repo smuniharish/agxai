@@ -15,7 +15,9 @@ and `agxai.integrations`. It needs no framework package.
   `StartRunRequest`, are
   context managers. Each starts a run and activates it, so `record_*` calls
   find it as the current run. It finishes the run as completed, failed, or
-  cancelled, and re-raises the exception. Inside an active run of the same
+  cancelled, and re-raises the exception. If recording the failed run also
+  fails, the original exception and its traceback still propagate and the
+  recording error goes to `runtime.errors`. Inside an active run of the same
   runtime it yields that run instead, so nested calls join the outer run.
 - `config` is a mapping with optional `metadata` and `configurable` sections.
   The `metadata` keys `trace_id`, `xai_application_id`, `xai_tenant_id`,

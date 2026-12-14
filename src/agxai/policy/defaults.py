@@ -46,13 +46,18 @@ _SENSITIVE_NAMES = frozenset(
         "credential",
         "credentials",
         "dsn",
+        # ``GitHubPat`` splits into ``git_hub_pat`` at its camelCase boundaries.
+        "git_hub_pat",
+        "github_pat",
         "jwt",
         "passphrase",
         "passwd",
         "password",
+        "personal_access_token",
         "private_key",
         "refresh_token",
         "secret",
+        "secret_access_key",
         "secret_key",
         "session_token",
         "set_cookie",
@@ -65,13 +70,15 @@ _SENSITIVE_HEADER = re.compile(
     r"""(?i)(\b(?:authorization|proxy[-_ ]?authorization|(?:set[-_ ]?)?cookie)\b"""
     r"""["']?[ \t]*:[ \t]*)[^\r\n]*"""
 )
+# Text assignments use the same credential names as mapping keys, so a name that
+# is withheld as a key is also withheld in ``NAME=value`` text.
+_ASSIGNMENT_NAMES = "|".join(
+    name.replace("_", "[-_ ]?") for name in sorted(_SENSITIVE_NAMES, key=lambda n: (-len(n), n))
+)
 _ASSIGNMENT = re.compile(
     r"""(?i)((?<![A-Za-z0-9_-])(?:[A-Za-z0-9]*[-_])*"""
-    r"""(?:access[-_ ]?token|api[-_ ]?key|auth[-_ ]?token|authorization|"""
-    r"""client[-_ ]?secret|connection[-_ ]?string|cookie|credential|dsn|jwt|"""
-    r"""passphrase|passwd|password|private[-_ ]?key|refresh[-_ ]?token|"""
-    r"""secret[-_ ]?access[-_ ]?key|secret[-_ ]?key|secret|"""
-    r"""session[-_ ]?token|token)\b["']?\s*[:=]\s*(?:(?:bearer|basic|token|jwt|api[-_]?key)\s+)?)"""
+    rf"""(?:{_ASSIGNMENT_NAMES})\b["']?\s*[:=]\s*"""
+    r"""(?:(?:bearer|basic|token|jwt|api[-_]?key)\s+)?)"""
     r"""("(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|"""
     r"""\[not captured\]|[^\s,;&"'<>]+)"""
 )
@@ -172,17 +179,19 @@ def _redact_text(value: str, options: Redactor) -> str:
 def is_sensitive_key(key: str) -> bool:
     """Return whether a mapping key names an obvious credential.
 
-    Keys are normalized (camelCase, ``-``, and spaces become ``_``; case is
-    ignored) and every dot-separated segment is checked: a segment matches when
-    it equals a credential name or ends with ``_<name>``. ``Set-Cookie``,
-    ``x-api-key``, ``OPENAI_API_KEY``, ``accessToken``, ``basic_auth``, and
-    ``headers.authorization`` all match; ``token_usage``, ``max_tokens``,
-    ``author``, and ``oauth_provider`` do not.
+    Keys are normalized (``-`` and spaces become ``_``; case is ignored), both
+    with and without a ``_`` at each camelCase boundary, and every
+    dot-separated segment is checked: a segment matches when it equals a
+    credential name or ends with ``_<name>``. ``Set-Cookie``, ``x-api-key``,
+    ``OPENAI_API_KEY``, ``accessToken``, ``basic_auth``,
+    ``headers.authorization``, ``AWS_SECRET_ACCESS_KEY``, ``GITHUB_PAT``, and
+    ``GitHubPat`` all match; ``token_usage``, ``max_tokens``, ``author``,
+    ``oauth_provider``, ``monkey``, and ``keyboard`` do not.
     """
-    normalized = _CAMEL_BOUNDARY.sub("_", key).casefold().replace("-", "_").replace(" ", "_")
     return any(
         segment in _SENSITIVE_NAMES or segment.endswith(_SENSITIVE_SUFFIXES)
-        for segment in normalized.split(".")
+        for spelling in (_CAMEL_BOUNDARY.sub("_", key), key)
+        for segment in spelling.casefold().replace("-", "_").replace(" ", "_").split(".")
     )
 
 

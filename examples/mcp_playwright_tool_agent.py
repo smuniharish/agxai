@@ -5,10 +5,15 @@ The Playwright MCP server is started over stdio and its tools are loaded with
 with ``create_agent`` and wrapped with ``XAIRuntime.instrument`` has every MCP tool call
 recorded, with its name, status, latency, and the model's tool-call ID.
 
-Requires Node.js (for ``npx``), a browser for Playwright (Chrome by default; set
-``PLAYWRIGHT_MCP_BROWSER``, e.g. to ``msedge``, to use another), the ``examples``
-dependency group, and ``OPENAI_API_KEY`` (optionally ``OPENAI_BASE_URL`` and
-``OPENAI_MODEL``).
+The server version is pinned (``PLAYWRIGHT_MCP``) so a new release cannot change
+the example without a change here. ``npx`` downloads that version on first use.
+All tool calls share one MCP session: the server process and its browser start
+when the session opens and are stopped when it closes, also when the agent fails.
+
+Requires Node.js 20 or newer (for ``npx``), a browser for Playwright (Chrome by
+default; set ``PLAYWRIGHT_MCP_BROWSER``, e.g. to ``msedge``, to use another), the
+``examples`` dependency group, and ``OPENAI_API_KEY`` (optionally
+``OPENAI_BASE_URL`` and ``OPENAI_MODEL``).
 
 Run with:
 
@@ -22,29 +27,31 @@ import shutil
 from _shared import chat_model, show
 from langchain.agents import create_agent
 from langchain_mcp_adapters.client import MultiServerMCPClient
+from langchain_mcp_adapters.tools import load_mcp_tools
 
 from agxai import XAIConfig, XAIRuntime
+
+PLAYWRIGHT_MCP = "@playwright/mcp@0.0.87"
 
 
 async def main() -> None:
     npx = shutil.which("npx")
     if npx is None:
         raise SystemExit("Node.js is required: npx was not found on PATH.")
-    arguments = ["-y", "@playwright/mcp@latest", "--headless", "--isolated"]
+    arguments = ["-y", PLAYWRIGHT_MCP, "--headless", "--isolated"]
     if browser := os.getenv("PLAYWRIGHT_MCP_BROWSER"):
         arguments += ["--browser", browser]
     client = MultiServerMCPClient(
         {"playwright": {"command": npx, "args": arguments, "transport": "stdio"}}
     )
-    tools = await client.get_tools()
-    print(f"Loaded {len(tools)} MCP tools, e.g. {[item.name for item in tools[:4]]}")
-
     runtime = XAIRuntime(XAIConfig(graph_id="mcp-browser-agent"))
     task = (
         "Use the browser tools to open https://example.com and report only the exact "
         "page title you observed."
     )
-    async with chat_model() as model:
+    async with client.session("playwright") as session, chat_model() as model:
+        tools = await load_mcp_tools(session)
+        print(f"Loaded {len(tools)} MCP tools, e.g. {[item.name for item in tools[:4]]}")
         agent = create_agent(model, tools)
         with runtime.collect_runs() as runs:
             result = await runtime.instrument(agent).ainvoke(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING, ClassVar
 
 from agxai.core.models import (
     AttributionResult,
@@ -12,6 +13,9 @@ from agxai.core.models import (
     MemoryReference,
     PolicyDecision,
 )
+
+if TYPE_CHECKING:
+    from agxai.core.models import ExecutionContext
 
 type SemanticArtifact = (
     Evidence | Decision | AttributionResult | Explanation | PolicyDecision | MemoryReference
@@ -26,7 +30,14 @@ class XAIPlugin(ABC):
     are recorded. Subclass it and implement `record` to persist them, forward
     them to a review queue, or index them for search; override `flush` and
     `close` if the plugin buffers or holds resources.
+
+    A plugin that keeps artifacts can let `XAIRuntime.delete_run` erase one
+    run's artifacts: set ``supports_run_deletion`` and implement `delete_run`.
+    Plugins that do not are reported as unable to delete.
     """
+
+    supports_run_deletion: ClassVar[bool] = False
+    """Whether `delete_run` is implemented; set it to ``True`` when overriding it."""
 
     @abstractmethod
     async def record(self, artifact: SemanticArtifact) -> None:
@@ -37,3 +48,15 @@ class XAIPlugin(ABC):
 
     async def close(self) -> None:  # noqa: B027 - optional hook, no-op by default
         """Flush and release resources. The default does nothing."""
+
+    async def delete_run(self, context: ExecutionContext) -> int:
+        """Delete the artifacts of the context's run and return how many were deleted.
+
+        Delete only artifacts of the context's application, tenant, and run,
+        and return ``0`` when there are none, so the call is idempotent. Raise
+        when deletion fails; never report a deletion that did not happen.
+
+        Raises:
+            NotImplementedError: Unless a subclass implements it.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot delete run artifacts")

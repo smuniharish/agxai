@@ -357,6 +357,30 @@ async def test_direct_adapter_emission_sanitizes_without_mutating_the_event() ->
     assert item.context.metadata["headers"] == {"authorization": "Bearer OBSERVABILITY_SECRET"}
 
 
+async def test_direct_adapter_emission_withholds_cloud_credential_keys() -> None:
+    class Capturing(Collecting):
+        async def _emit(self, event) -> None:
+            self.sent.append(event.model_dump_json())
+
+    adapter = Capturing()
+    metadata = {
+        "AWS_SECRET_ACCESS_KEY": "OBS-AWS-0401",
+        "items": [{"GITHUB_PAT": "OBS-PAT-0402"}],
+        "note": "GITHUB_PAT=OBS-PAT-0403",
+    }
+    item = event()
+    item = item.model_copy(
+        update={"context": item.context.model_copy(update={"metadata": metadata})}
+    )
+
+    await adapter.emit(item)
+
+    dumped = str(adapter.sent[0])
+    for secret in ("OBS-AWS-0401", "OBS-PAT-0402", "OBS-PAT-0403"):
+        assert secret not in dumped
+    assert metadata["AWS_SECRET_ACCESS_KEY"] == "OBS-AWS-0401"
+
+
 async def test_adapter_errors_and_cancellation_propagate_unwrapped() -> None:
     adapter = Collecting(fail_times=2, error=ObservabilityAdapterError("specific"))
     with pytest.raises(ObservabilityAdapterError, match="specific"):

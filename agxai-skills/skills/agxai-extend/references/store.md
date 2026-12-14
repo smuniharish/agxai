@@ -9,20 +9,22 @@ The runtime writes three kinds of record to the store: the `Execution` of each
 run, its canonical events (subclasses of `XAIEvent`), and `ProvenanceLink`
 records. Evidence, decisions, and memory references are not written to the
 store; they reach `XAIPlugin` instances. Persist those with a plugin, not by
-widening the store.
+widening the store. `XAIRuntime.delete_run` erases a run from the store and
+from each plugin that sets `supports_run_deletion = True`; the report lists
+every other place as unsupported, so data held there stays.
 
 ## The six methods
 
 | Method | Promise |
 | --- | --- |
 | `write(item)` | Idempotent upsert keyed by `(application_id, tenant_id, run_id, type(item).__name__, str(item.id))`; the latest write wins. |
-| `get(entity_id, *, context)` | The record with that ID in the context's run, or `None`. Raise `LookupError` if records of two types in the run share the ID. |
+| `get(lookup)` | The record whose ID is `lookup.entity_id` in the lookup's run, or `None`. Raise `LookupError` if records of two types in the run share the ID. |
 | `query(query)` | Records of one application and tenant, optionally one run and one `item_type` including subclasses, ordered by `(timestamp, sequence, id)`, paginated by `limit` and `offset`. |
-| `parents(entity_id, *, context)` | Links whose `target_id` is the entity, in one run, in the same order. |
-| `children(entity_id, *, context)` | Links whose `source_id` is the entity, in one run, in the same order. |
+| `parents(lookup)` | Links whose `target_id` is `lookup.entity_id`, in one run, in the same order. |
+| `children(lookup)` | Links whose `source_id` is `lookup.entity_id`, in one run, in the same order. |
 | `delete_run(context)` | Delete the run's records in its application and tenant only; return how many; `0` when none. |
 
-`lineage` is inherited: it walks `parents` breadth-first. Override it only for
+`lineage(query)` is inherited: it walks `parents` breadth-first. Override it only for
 a faster native query, such as a recursive CTE, and keep the contract green.
 `close` is inherited as a no-op; override it to release connections the store
 owns, and leave a pool passed in by the caller open.

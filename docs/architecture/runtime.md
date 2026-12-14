@@ -114,8 +114,9 @@ for supported calls, checkpoint requirements, and limitations.
 
 ## Context propagation
 
-The active run is stored in a context variable. That is why `runtime.current_run`
-works inside nodes, tools, and middleware without passing anything around:
+The active run follows the execution context of the call. That is why
+`runtime.current_run` works inside nodes, tools, and middleware without
+passing anything around:
 
 - LangGraph and LangChain copy the context into the tasks and threads that run
   nodes, so the run follows the call into subgraphs, agents, and tools.
@@ -123,9 +124,11 @@ works inside nodes, tools, and middleware without passing anything around:
   the next chunk. Your code between chunks runs outside it.
 - A call made while an instrumented call of the same runtime is active joins
   that call's run instead of starting its own.
-- `collect_runs()` uses a context variable too. It collects the runs started in
-  its block and in tasks spawned from it, but not runs started concurrently
-  elsewhere.
+- `collect_runs()` follows the context the same way. It collects the runs
+  started in its block and in tasks spawned from it, but not runs started
+  concurrently elsewhere.
+- A thread you start yourself does not inherit the run. Record inside
+  `with runtime.activate_run(run):` in that thread.
 
 Different runtimes never see each other's runs: `current_run` returns a run
 only to the runtime that started it.
@@ -138,8 +141,8 @@ synchronous code. It is used by the instrumentation of `invoke`, `stream`, and
 
 The caller's context, including the current run and any active OpenTelemetry
 span, carries over. It also works when the calling thread already runs an
-event loop, such as in a notebook. Event-loop-bound clients must still be used
-on their owning loop; see the [PostgreSQL example](../examples/postgres-store.md).
+event loop, such as in a notebook. Clients bound to one event loop must still
+be used on that loop; see the [PostgreSQL example](../examples/postgres-store.md).
 
 ## Concurrency and timeouts
 
@@ -151,9 +154,7 @@ policy, attribution, explanation, plugin delivery) is one *operation*.
 - Each operation has one budget of `operation_timeout_seconds`. Waiting for a
   slot and running the operation both count against it, so a saturated or slow
   backend surfaces as a `TimeoutError` instead of a stalled graph.
-- Cancel operations before stopping their event loops. Active waiters
-  periodically reclaim grants that were scheduled but not acquired on a
-  stopped loop; a later acquisition also performs this recovery.
+- Cancel operations before stopping their event loops.
 - Event sequence numbers give concurrently recorded events a total order
   within a run.
 
@@ -169,9 +170,11 @@ An operation that raises or times out is handled once, centrally:
 
 Two rules take precedence over the failure mode:
 
-- **The graph's own exception wins.** If the graph fails and recording that
-  failure also fails, the graph's exception is raised and the recording error
-  is logged.
+- **The application's own exception wins.** If the graph or a call wrapped by
+  `FrameworkInstrumentor.capture` fails and recording that failure also fails,
+  the original exception is raised with its traceback, and the recording error
+  is added to `runtime.errors` and logged by type only. The run stays
+  `running` until a retried `finish_run` succeeds.
 - **Explanations fail closed.** `explain` and `explain_decision` raise in every
   mode when the policy, attribution, or engine fails.
 

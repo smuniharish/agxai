@@ -10,6 +10,7 @@ from agxai import (
     Execution,
     ExecutionStatus,
     XAIConfig,
+    XAIInstrumentationError,
     XAIRuntime,
 )
 from agxai.core import ExecutionFailedEvent
@@ -333,6 +334,9 @@ async def test_failures_while_recording_a_failed_run_are_logged_not_raised(caplo
     with caplog.at_level(logging.ERROR), pytest.raises(ValueError, match="node failed"):
         await asyncio.to_thread(graph.invoke, {"count": 1})
 
-    assert caplog.text.count("Failed to record the outcome of a failed graph run") == 2
+    assert caplog.text.count("Failed to record the outcome of a failed run") == 2
+    # The store failures are kept once each, not again as the error that wrapped them.
+    assert len(runtime.errors) == 2
+    assert not any(isinstance(error, XAIInstrumentationError) for error in runtime.errors)
     assert "node failed" not in caplog.text
     assert all(record.exc_info is None for record in caplog.records)

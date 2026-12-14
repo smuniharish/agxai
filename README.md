@@ -244,6 +244,13 @@ runtime.register(MyStore())
 
 See the [PostgreSQL store example](https://agxai.readthedocs.io/en/latest/examples/postgres-store/).
 
+To erase a finished run, call
+`await runtime.delete_run(DeleteRunRequest(context=run.context))`. It deletes
+the run from the store and from every plugin or observability provider that
+supports deletion, and reports each place as completed, unsupported, or
+failed. Tracing backends, backups, and earlier exports are not erased; see
+[Deleting a run](https://agxai.readthedocs.io/en/latest/architecture/storage/#deleting-a-run).
+
 ## Benchmarks
 
 A five-node LangGraph graph, 50 runs per scenario, with the default in-memory

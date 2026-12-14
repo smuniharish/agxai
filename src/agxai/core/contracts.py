@@ -140,7 +140,15 @@ class ObservabilityProvider(ABC):
     `flush` and `close` if the backend buffers or holds a connection.
     `ObservabilityAdapter` is a subclass that adds deduplication and error
     wrapping.
+
+    Events sent to a backend stay there until the backend deletes them. A
+    provider that can delete one run's events sets ``supports_run_deletion``
+    and implements `delete_run`; `XAIRuntime.delete_run` reports every other
+    provider as unable to delete.
     """
+
+    supports_run_deletion: ClassVar[bool] = False
+    """Whether `delete_run` is implemented; set it to ``True`` when overriding it."""
 
     @abstractmethod
     async def emit(self, event: CanonicalEvent) -> None:
@@ -151,6 +159,18 @@ class ObservabilityProvider(ABC):
 
     async def close(self) -> None:  # noqa: B027 - optional hook, no-op by default
         """Flush and release the backend connection. The default does nothing."""
+
+    async def delete_run(self, context: ExecutionContext) -> int:
+        """Delete the events of the context's run and return how many were deleted.
+
+        Delete only events of the context's application, tenant, and run, and
+        return ``0`` when there are none, so the call is idempotent. Raise when
+        deletion fails; never report a deletion that did not happen.
+
+        Raises:
+            NotImplementedError: Unless a subclass implements it.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot delete run events")
 
 
 class AttributionEngine(ABC):

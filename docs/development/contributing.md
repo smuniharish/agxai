@@ -47,6 +47,9 @@ and security limitations. Prefer accurate conceptual diagrams over unnecessary
 internal blueprints, and flag potentially valuable or security-sensitive
 details for maintainer and legal review before publication. Public source and
 history remain accessible even when documentation is simplified.
+Implementation mechanics, such as internal module layout, concurrency
+helpers, and the exact limits of filtering algorithms, belong in source
+docstrings and tests, not in the architecture pages.
 
 See the
 [full publication guidance](https://github.com/smuniharish/agxai/blob/master/CONTRIBUTING.md)

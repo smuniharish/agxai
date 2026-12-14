@@ -35,6 +35,8 @@ async def main() -> None:
     runtime = XAIRuntime(XAIConfig(application_id="payments", graph_id="custom-agent"))
 
     async def review(amount: float) -> str:
+        if amount <= 0:
+            raise ValueError("amount must be positive")
         evidence = await runtime.record_evidence(
             EvidenceInput(evidence_type="rule", summary=f"Transaction amount: {amount}.")
         )
@@ -57,6 +59,14 @@ async def main() -> None:
         ExplanationRequest(decision_id=run.decisions[0].id, audience=Audience.AUDITOR)
     )
     print(explanation.summary)
+
+    # The agent's own exception reaches the caller unchanged; the run records the failure.
+    with runtime.collect_runs() as runs:
+        try:
+            await agent(-1)
+        except ValueError as error:
+            print(f"Agent error preserved: {error}")
+    print(f"Failed run status: {runs[0].execution.status.value}")
     await runtime.close()
 
 
