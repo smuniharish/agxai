@@ -11,9 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Every AGXAI-owned public operation now takes exactly one explicit request
 object. Framework-required signatures (LangChain callbacks, `Runnable` methods,
-context managers) are unchanged. There is no compatibility layer; the package
-version and the canonical `schema_version` (`2.0.0`) are unchanged, and stored
-records are unaffected.
+context managers) are unchanged. There is no compatibility layer. The canonical
+`schema_version` (`2.0.0`) and stored records are unaffected.
 
 | Before | After |
 | --- | --- |
@@ -99,6 +98,9 @@ records are unaffected.
   the schema version is unchanged.
 
 ### Fixed
+
+- Preserve credential redaction when sanitizing a mapping changes the key name.
+- Reduce parsing work for malformed model responses and large captured inputs.
 
 - `delete_run` is coordinated with the run's own recording. Once it begins,
   the run admits no new record, explanation, or `finish_run` call
