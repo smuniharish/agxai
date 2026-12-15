@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-15
+
 ### Breaking
 
 Every AGXAI-owned public operation now takes exactly one explicit request
@@ -482,7 +484,8 @@ a disclosure policy. This release describes the complete public API.
 - Documentation built with Zensical, with a generated API reference, rendered
   architecture diagrams, and a link check over the built site.
 
-[Unreleased]: https://github.com/smuniharish/agxai/compare/v2.0.1...master
+[Unreleased]: https://github.com/smuniharish/agxai/compare/67ad078...master
+[2.0.2]: https://github.com/smuniharish/agxai/compare/12e4842...67ad078
 [2.0.1]: https://github.com/smuniharish/agxai/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/smuniharish/agxai/compare/v1.0.3...v2.0.0
 [1.0.3]: https://github.com/smuniharish/agxai/compare/v1.0.2...v1.0.3
