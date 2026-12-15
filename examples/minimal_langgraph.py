@@ -29,17 +29,20 @@ async def main() -> None:
     builder.add_edge("answer", END)
 
     runtime = XAIRuntime(XAIConfig(graph_id="minimal"))
-    graph = runtime.instrument(builder.compile())
+    try:
+        graph = runtime.instrument(builder.compile())
 
-    with runtime.collect_runs() as runs:
-        result = await graph.ainvoke({"question": "Why?"})
+        with runtime.collect_runs() as runs:
+            result = await graph.ainvoke({"question": "Why?"})
 
-    execution = runs[0].execution
-    print(result)
-    print(f"status={execution.status} nodes={[node.node_id for node in execution.nodes]}")
-    for transition in execution.state_transitions:
-        for change in transition.changes:
-            print(f"{transition.node_id}: {change.path} {change.before!r} -> {change.after!r}")
+        execution = runs[0].execution
+        print(result)
+        print(f"status={execution.status} nodes={[node.node_id for node in execution.nodes]}")
+        for transition in execution.state_transitions:
+            for change in transition.changes:
+                print(f"{transition.node_id}: {change.path} {change.before!r} -> {change.after!r}")
+    finally:
+        await runtime.close()
 
 
 if __name__ == "__main__":

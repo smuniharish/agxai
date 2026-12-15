@@ -88,35 +88,43 @@ class DecisionRecorder(AgentMiddleware):
 
 async def main() -> None:
     runtime = XAIRuntime(XAIConfig(graph_id="fraud-assistant"))
-    async with chat_model() as model:
-        agent = create_agent(
-            model,
-            tools=[check_fraud_risk],
-            system_prompt="You are a fraud review assistant. Use the tool, then answer briefly.",
-            middleware=[DecisionRecorder(runtime)],
-        )
-        with runtime.collect_runs() as runs:
-            result = await runtime.instrument(agent).ainvoke(
-                {
-                    "messages": [
-                        {"role": "user", "content": "Transaction txn-8841 is $9200. Is it risky?"}
-                    ]
-                }
+    try:
+        async with chat_model() as model:
+            agent = create_agent(
+                model,
+                tools=[check_fraud_risk],
+                system_prompt=(
+                    "You are a fraud review assistant. Use the tool, then answer briefly."
+                ),
+                middleware=[DecisionRecorder(runtime)],
             )
-    (run,) = runs
+            with runtime.collect_runs() as runs:
+                result = await runtime.instrument(agent).ainvoke(
+                    {
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": "Transaction txn-8841 is $9200. Is it risky?",
+                            }
+                        ]
+                    }
+                )
+        (run,) = runs
 
-    print(f"Agent: {result['messages'][-1].content}")
-    show(
-        "Captured tool calls",
-        [
-            {"tool": item.tool_name, "tool_call_id": item.tool_call_id, "status": item.status}
-            for item in run.execution.tools
-        ],
-    )
-    explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.END_USER)
-    )
-    show("Explanation", explanation.model_dump(mode="json", include={"summary", "reasons"}))
+        print(f"Agent: {result['messages'][-1].content}")
+        show(
+            "Captured tool calls",
+            [
+                {"tool": item.tool_name, "tool_call_id": item.tool_call_id, "status": item.status}
+                for item in run.execution.tools
+            ],
+        )
+        explanation = await runtime.explain_decision(
+            ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.END_USER)
+        )
+        show("Explanation", explanation.model_dump(mode="json", include={"summary", "reasons"}))
+    finally:
+        await runtime.close()
 
 
 if __name__ == "__main__":

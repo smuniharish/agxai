@@ -15,6 +15,7 @@ import pytest
 from agxai import (
     DecisionFactorInput,
     LLMExplanationEngine,
+    LLMExplanationEngineConfig,
     PolicyAction,
     PolicyDecision,
     StartRunRequest,
@@ -42,7 +43,9 @@ async def test_llm_explanation_is_grounded_in_the_recorded_decision() -> None:
             http_async_client=http_client,
         )
         runtime = XAIRuntime(config=XAIConfig(llm_explanation_enabled=True))
-        runtime.register(LLMExplanationEngine(model=model, enabled=True, timeout=60))
+        runtime.register(
+            LLMExplanationEngine(LLMExplanationEngineConfig(model=model, enabled=True, timeout=60))
+        )
         run = await runtime.start_run(StartRunRequest())
         with runtime.activate_run(run):
             decision = await runtime.record_decision(
@@ -108,7 +111,9 @@ async def test_live_model_never_sees_or_returns_withheld_decision_details() -> N
             replies.append(text)
             return text
 
-        engine = LLMExplanationEngine(model=RunnableLambda(recording), enabled=True, timeout=60)
+        engine = LLMExplanationEngine(
+            LLMExplanationEngineConfig(model=RunnableLambda(recording), enabled=True, timeout=60)
+        )
         rejection = ""
         try:
             rendered = (await engine.explain(context_)).model_dump_json()

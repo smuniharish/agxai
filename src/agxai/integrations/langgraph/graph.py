@@ -148,6 +148,11 @@ class InstrumentedGraph[Input, Output]:
     `RUN_ID_METADATA_KEY`. Every other attribute (``get_state``,
     ``update_state``, ``get_graph``, ...) is proxied to the wrapped graph
     without instrumentation; `with_config` returns a new instrumented proxy.
+
+    Create one with `XAIRuntime.instrument`. The constructor pairs the graph
+    with the runtime that records it and is the one documented exception to
+    the single-object rule for constructors; the Runnable methods keep the
+    signatures LangChain defines.
     """
 
     def __init__(self, graph: Runnable[Input, Output], runtime: XAIRuntime) -> None:

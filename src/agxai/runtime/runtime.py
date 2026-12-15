@@ -75,6 +75,7 @@ from agxai.core.models import (
     FailureMode,
     HumanInteraction,
     HumanInteractionType,
+    IdentityMetadataMode,
     InterruptEvent,
     MemoryReference,
     NodeExecution,
@@ -676,8 +677,8 @@ class XAIRuntime:
         ):
             self.registry.register(provider)
         self._redactor = self.config.redactor
-        self.plugins = PluginManager(
-            _prepare=self._prepare_plugin_artifact, _admit=self._admit_plugin_operation
+        self.plugins = PluginManager._bound(
+            self._prepare_plugin_artifact, self._admit_plugin_operation
         )
         self._slots = _Slots(self.config.max_concurrency)
         self._errors: deque[Exception] = deque(maxlen=100)
@@ -820,15 +821,19 @@ class XAIRuntime:
 
         The mapping uses ``metadata`` and ``configurable`` sections, compatible
         with LangChain's ``RunnableConfig`` but requiring no framework dependency.
-        ``metadata`` keys ``xai_application_id``, ``xai_tenant_id``,
-        ``xai_graph_id``, and ``xai_run_id`` override the configured defaults (a
-        new random run ID otherwise); ``metadata["trace_id"]`` becomes the trace
-        ID; ``configurable`` ``thread_id`` and ``checkpoint_id`` are recorded.
-        Remaining metadata, except `RUN_ID_METADATA_KEY`, is sanitized and kept
-        as context metadata.
+        ``metadata`` keys ``xai_graph_id`` and ``xai_run_id`` name the graph and
+        a new run (a new random run ID otherwise). ``xai_application_id`` and
+        ``xai_tenant_id`` are handled by `XAIConfig.identity_metadata`: by
+        default a value other than the configured one is rejected, because a
+        caller must never choose the namespace its records go to.
+        ``metadata["trace_id"]`` becomes the trace ID; ``configurable``
+        ``thread_id`` and ``checkpoint_id`` are recorded. Remaining metadata,
+        except `RUN_ID_METADATA_KEY`, is sanitized and kept as context metadata.
 
         Raises:
-            ValueError: If ``xai_run_id`` is not a UUID.
+            ValueError: If ``xai_run_id`` is not a UUID, or if the metadata
+                names another application or tenant and
+                `XAIConfig.identity_metadata` is ``REJECT``.
         """
         metadata = dict((config or {}).get("metadata") or {})
         configurable = dict((config or {}).get("configurable") or {})
@@ -837,9 +842,10 @@ class XAIRuntime:
             resolved_run_id = UUID(str(run_id)) if run_id else uuid4()
         except ValueError as exc:
             raise ValueError("metadata['xai_run_id'] must be a UUID") from exc
+        application_id, tenant_id = self._namespace(metadata)
         return ExecutionContext(
-            application_id=str(metadata.get("xai_application_id", self.config.application_id)),
-            tenant_id=str(metadata.get("xai_tenant_id", self.config.tenant_id)),
+            application_id=application_id,
+            tenant_id=tenant_id,
             graph_id=str(metadata.get("xai_graph_id", self.config.graph_id)),
             run_id=resolved_run_id,
             thread_id=_optional_string(configurable.get("thread_id")),
@@ -853,6 +859,31 @@ class XAIRuntime:
                 }
             ),
         )
+
+    def _namespace(self, metadata: Mapping[str, Any]) -> tuple[str, str]:
+        """Resolve a call's application and tenant under `XAIConfig.identity_metadata`."""
+        configured = {
+            "xai_application_id": self.config.application_id,
+            "xai_tenant_id": self.config.tenant_id,
+        }
+        mode = self.config.identity_metadata
+        if mode is IdentityMetadataMode.TRUSTED:
+            resolved = {key: str(metadata.get(key, value)) for key, value in configured.items()}
+        else:
+            resolved = configured
+            if mode is IdentityMetadataMode.REJECT:
+                conflicting = sorted(
+                    key
+                    for key, value in configured.items()
+                    if key in metadata and str(metadata[key]) != value
+                )
+                if conflicting:
+                    raise ValueError(
+                        f"metadata {conflicting} names another application or tenant than "
+                        "this runtime's configuration; derive identity from authenticated "
+                        "server-side context (see XAIConfig.identity_metadata)"
+                    )
+        return resolved["xai_application_id"], resolved["xai_tenant_id"]
 
     async def start_run(self, request: StartRunRequest) -> Run:
         """Start a run: record a ``RUNNING`` `Execution` and an ``execution.started`` event.

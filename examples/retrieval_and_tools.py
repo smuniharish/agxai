@@ -150,36 +150,41 @@ def build_graph():
 
 
 async def main() -> None:
-    graph = runtime.instrument(build_graph())
-    with runtime.collect_runs() as runs:
-        result = await graph.ainvoke({"question": "Can I get a refund for order A-1042?"})
-    (run,) = runs
-    execution = run.execution
+    try:
+        graph = runtime.instrument(build_graph())
+        with runtime.collect_runs() as runs:
+            result = await graph.ainvoke({"question": "Can I get a refund for order A-1042?"})
+        (run,) = runs
+        execution = run.execution
 
-    print(f"Decision: {result['decision']}")
-    show(
-        "Captured retrieval",
-        {
-            "retriever": execution.retrievals[0].retriever_id,
-            "documents": [
-                document.model_dump(include={"document_id", "rank", "score", "content_reference"})
-                for document in execution.retrievals[0].documents
-            ],
-        },
-    )
-    show(
-        "Captured tool call",
-        execution.tools[0].model_dump(
-            mode="json", include={"tool_name", "tool_call_id", "status", "latency_ms"}
-        ),
-    )
-    explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=run.decisions[0].id, audience="end_user")
-    )
-    show(
-        "Explanation",
-        explanation.model_dump(mode="json", include={"summary", "reasons", "disclosure"}),
-    )
+        print(f"Decision: {result['decision']}")
+        show(
+            "Captured retrieval",
+            {
+                "retriever": execution.retrievals[0].retriever_id,
+                "documents": [
+                    document.model_dump(
+                        include={"document_id", "rank", "score", "content_reference"}
+                    )
+                    for document in execution.retrievals[0].documents
+                ],
+            },
+        )
+        show(
+            "Captured tool call",
+            execution.tools[0].model_dump(
+                mode="json", include={"tool_name", "tool_call_id", "status", "latency_ms"}
+            ),
+        )
+        explanation = await runtime.explain_decision(
+            ExplanationRequest(decision_id=run.decisions[0].id, audience="end_user")
+        )
+        show(
+            "Explanation",
+            explanation.model_dump(mode="json", include={"summary", "reasons", "disclosure"}),
+        )
+    finally:
+        await runtime.close()
 
 
 if __name__ == "__main__":

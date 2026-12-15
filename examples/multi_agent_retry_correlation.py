@@ -60,36 +60,39 @@ async def main() -> None:
     runtime = XAIRuntime(
         XAIConfig(application_id="research", tenant_id="demo", graph_id="daily-brief")
     )
-    with runtime.collect_runs() as runs:
-        result = await runtime.instrument(builder.compile()).ainvoke(
-            {"symbol": "ACME"}, {"metadata": {"trace_id": "brief-2026-10-04"}}
-        )
-    (run,) = runs
-    print(result["report"])
+    try:
+        with runtime.collect_runs() as runs:
+            result = await runtime.instrument(builder.compile()).ainvoke(
+                {"symbol": "ACME"}, {"metadata": {"trace_id": "brief-2026-10-04"}}
+            )
+        (run,) = runs
+        print(result["report"])
 
-    store = runtime.registry.require(ProvenanceStore)
-    records = [
-        record
-        async for record in store.query(
-            StoreFilter(application_id="research", tenant_id="demo", run_id=run.run_id)
+        store = runtime.registry.require(ProvenanceStore)
+        records = [
+            record
+            async for record in store.query(
+                StoreFilter(application_id="research", tenant_id="demo", run_id=run.run_id)
+            )
+        ]
+        show(
+            "Correlation",
+            {
+                "records": len(records),
+                "run_ids": sorted({str(record.context.run_id) for record in records}),
+                "trace_ids": sorted({str(record.context.trace_id) for record in records}),
+            },
         )
-    ]
-    show(
-        "Correlation",
-        {
-            "records": len(records),
-            "run_ids": sorted({str(record.context.run_id) for record in records}),
-            "trace_ids": sorted({str(record.context.trace_id) for record in records}),
-        },
-    )
-    show(
-        "Tool attempts",
-        [
-            {"status": item.status, "error_type": item.metadata.get("error_type")}
-            for item in run.execution.tools
-        ],
-    )
-    show("Nodes", [f"{node.node_id}: {node.status}" for node in run.execution.nodes])
+        show(
+            "Tool attempts",
+            [
+                {"status": item.status, "error_type": item.metadata.get("error_type")}
+                for item in run.execution.tools
+            ],
+        )
+        show("Nodes", [f"{node.node_id}: {node.status}" for node in run.execution.nodes])
+    finally:
+        await runtime.close()
 
 
 if __name__ == "__main__":

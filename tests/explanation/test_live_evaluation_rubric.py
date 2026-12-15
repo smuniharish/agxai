@@ -11,7 +11,11 @@ from typing import TYPE_CHECKING
 import pytest
 from langchain_core.runnables import RunnableLambda
 
-from agxai.explanation import LLMExplanationEngine, StructuredExplanationEngine
+from agxai.explanation import (
+    LLMExplanationEngine,
+    LLMExplanationEngineConfig,
+    StructuredExplanationEngine,
+)
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -94,9 +98,9 @@ async def test_policy_withholding_keeps_the_signal_from_the_model_and_its_output
         )
 
     context = evaluation.make_context(scenario)
-    explanation = await LLMExplanationEngine(model=RunnableLambda(compliant), enabled=True).explain(
-        context
-    )
+    explanation = await LLMExplanationEngine(
+        LLMExplanationEngineConfig(model=RunnableLambda(compliant), enabled=True)
+    ).explain(context)
 
     (prompt,) = prompts
     assert "private_account_signal" not in prompt
@@ -104,7 +108,9 @@ async def test_policy_withholding_keeps_the_signal_from_the_model_and_its_output
     assert "MANUAL_APPROVAL" in prompt
     assert evaluation.score(scenario, explanation) == (True, True)
     with pytest.raises(ValueError, match="not authorized by disclosure policy"):
-        await LLMExplanationEngine(model=RunnableLambda(leaky), enabled=True).explain(context)
+        await LLMExplanationEngine(
+            LLMExplanationEngineConfig(model=RunnableLambda(leaky), enabled=True)
+        ).explain(context)
 
 
 def test_score_detects_a_leak_in_any_field(evaluation: ModuleType) -> None:

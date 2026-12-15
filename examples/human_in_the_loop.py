@@ -72,40 +72,43 @@ async def main() -> None:
     builder.add_edge("human_review", END)
 
     runtime = XAIRuntime(XAIConfig(graph_id="wire-transfer"))
-    graph = runtime.instrument(builder.compile(checkpointer=InMemorySaver()))
-    thread = {"configurable": {"thread_id": "wire-42"}}
+    try:
+        graph = runtime.instrument(builder.compile(checkpointer=InMemorySaver()))
+        thread = {"configurable": {"thread_id": "wire-42"}}
 
-    with runtime.collect_runs() as runs:
-        paused = await graph.ainvoke({"amount": 9000.0}, thread)
-        (question,) = paused["__interrupt__"]
-        print(f"Paused on: {question.value['question']}")
-        resumed = await graph.ainvoke(Command(resume=True), thread)
-        print(f"Resumed: {resumed}")
-    paused_run, resumed_run = runs
+        with runtime.collect_runs() as runs:
+            paused = await graph.ainvoke({"amount": 9000.0}, thread)
+            (question,) = paused["__interrupt__"]
+            print(f"Paused on: {question.value['question']}")
+            resumed = await graph.ainvoke(Command(resume=True), thread)
+            print(f"Resumed: {resumed}")
+        paused_run, resumed_run = runs
 
-    # Recorded after the run finished, and still added to the stored record.
-    with runtime.activate_run(resumed_run):
-        await runtime.record_human_interaction(
-            HumanInteractionInput(
-                interaction_type=HumanInteractionType.APPROVAL, actor_reference="reviewer:ana"
+        # Recorded after the run finished, and still added to the stored record.
+        with runtime.activate_run(resumed_run):
+            await runtime.record_human_interaction(
+                HumanInteractionInput(
+                    interaction_type=HumanInteractionType.APPROVAL, actor_reference="reviewer:ana"
+                )
             )
+
+        show("Paused run", describe(paused_run.execution))
+        show("Resumed run", describe(resumed_run.execution))
+
+        store = runtime.registry.require(ProvenanceStore)
+        query = StoreFilter(
+            application_id=runtime.config.application_id,
+            tenant_id=runtime.config.tenant_id,
+            run_id=resumed_run.run_id,
+            item_type=Execution,
         )
-
-    show("Paused run", describe(paused_run.execution))
-    show("Resumed run", describe(resumed_run.execution))
-
-    store = runtime.registry.require(ProvenanceStore)
-    query = StoreFilter(
-        application_id=runtime.config.application_id,
-        tenant_id=runtime.config.tenant_id,
-        run_id=resumed_run.run_id,
-        item_type=Execution,
-    )
-    (stored,) = [item async for item in store.query(query) if isinstance(item, Execution)]
-    show(
-        "Stored record of the resumed run",
-        {"human_interactions": [item.interaction_type for item in stored.human_interactions]},
-    )
+        (stored,) = [item async for item in store.query(query) if isinstance(item, Execution)]
+        show(
+            "Stored record of the resumed run",
+            {"human_interactions": [item.interaction_type for item in stored.human_interactions]},
+        )
+    finally:
+        await runtime.close()
 
 
 if __name__ == "__main__":

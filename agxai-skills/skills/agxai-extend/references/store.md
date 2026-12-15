@@ -62,7 +62,8 @@ CREATE INDEX ON agxai_records (application_id, tenant_id, timestamp);
 `query` receives a `StoreQuery`. The runtime and the contract use
 `StoreFilter`; reject anything else with `TypeError`. A store with extra query
 features may define its own `StoreQuery` subclass and override
-`ProvenanceStoreContract.make_query` in its tests.
+`ProvenanceStoreContract.make_query(query: StoreFilter) -> StoreQuery` in its
+tests to translate the contract's `StoreFilter` into that subclass.
 
 ## Verifying
 

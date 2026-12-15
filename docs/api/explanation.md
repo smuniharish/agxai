@@ -6,10 +6,16 @@ Engines that render an `Explanation` from a policy-filtered
 [LLM-phrased explanations](../guide/how-to/llm-explanations.md).
 
 ```python
-from agxai import ExplanationEngine, LLMExplanationEngine, XAIConfig, XAIRuntime
+from agxai import (
+    ExplanationEngine,
+    LLMExplanationEngine,
+    LLMExplanationEngineConfig,
+    XAIConfig,
+    XAIRuntime,
+)
 
 runtime = XAIRuntime(XAIConfig(llm_explanation_enabled=True))
-runtime.register(LLMExplanationEngine(model=chat_model, enabled=True))
+runtime.register(LLMExplanationEngine(LLMExplanationEngineConfig(model=chat_model, enabled=True)))
 ```
 
 ::: agxai.explanation.engines.StructuredExplanationEngine

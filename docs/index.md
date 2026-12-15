@@ -159,14 +159,17 @@ graph = runtime.instrument(StateGraph(Payment).add_node(review).add_edge(START, 
 
 
 async def main() -> None:
-    with runtime.collect_runs() as runs:
-        await graph.ainvoke({"amount": 9200.0})
-    (run,) = runs
-    for audience in (Audience.AUDITOR, Audience.END_USER):
-        explanation = await runtime.explain_decision(
-            ExplanationRequest(decision_id=run.decisions[0].id, audience=audience)
-        )
-        print(f"[{audience}]", *explanation.reasons, *explanation.disclosure, sep="\n  ")
+    try:
+        with runtime.collect_runs() as runs:
+            await graph.ainvoke({"amount": 9200.0})
+        (run,) = runs
+        for audience in (Audience.AUDITOR, Audience.END_USER):
+            explanation = await runtime.explain_decision(
+                ExplanationRequest(decision_id=run.decisions[0].id, audience=audience)
+            )
+            print(f"[{audience}]", *explanation.reasons, *explanation.disclosure, sep="\n  ")
+    finally:
+        await runtime.close()
 
 
 asyncio.run(main())

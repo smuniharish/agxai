@@ -19,6 +19,7 @@ from agxai import (
     Explanation,
     ExplanationContext,
     LLMExplanationEngine,
+    LLMExplanationEngineConfig,
     MemoryOperation,
     PolicyAction,
     PolicyDecision,
@@ -265,12 +266,48 @@ def model_returning(payload: object) -> RunnableLambda:
 
 
 async def test_llm_engine_requires_explicit_enablement_and_a_model() -> None:
+    calls: list[object] = []
+
+    async def record(value: object) -> str:
+        calls.append(value)
+        return "{}"
+
+    disabled = LLMExplanationEngine(LLMExplanationEngineConfig(model=RunnableLambda(record)))
+    assert disabled.enabled is False
     with pytest.raises(RuntimeError, match="disabled"):
-        await LLMExplanationEngine(model=model_returning("{}")).explain(explanation_context())
-    with pytest.raises(RuntimeError, match="require an injected"):
-        await LLMExplanationEngine(enabled=True).explain(explanation_context())
-    with pytest.raises(ValueError, match="timeout"):
-        LLMExplanationEngine(timeout=0)
+        await disabled.explain(explanation_context())
+    assert calls == []
+    assert LLMExplanationEngine().model is None
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        ({"enabled": True}, ValueError, "requires a model"),
+        ({"timeout": 0}, ValueError, "timeout"),
+        ({"timeout": -1.0}, ValueError, "timeout"),
+        ({"timeout": float("nan")}, ValueError, "timeout"),
+        ({"timeout": float("inf")}, ValueError, "timeout"),
+        ({"timeout": True}, ValueError, "timeout"),
+        ({"timeout": "5"}, ValueError, "timeout"),
+        ({"enabled": 1}, TypeError, "enabled"),
+        ({"model": object()}, ValueError, "ainvoke"),
+    ],
+)
+def test_llm_engine_config_rejects_invalid_values(
+    kwargs: dict[str, object], error: type[Exception], message: str
+) -> None:
+    with pytest.raises(error, match=message):
+        LLMExplanationEngineConfig(**kwargs)  # type: ignore[arg-type]
+
+
+def test_llm_engine_config_is_immutable_and_exposed() -> None:
+    model = model_returning("{}")
+    config = LLMExplanationEngineConfig(model=model, enabled=True, timeout=2)
+    engine = LLMExplanationEngine(config)
+    assert (engine.config, engine.model, engine.enabled, engine.timeout) == (config, model, True, 2)
+    with pytest.raises(AttributeError):
+        config.timeout = 1  # type: ignore[misc]
 
 
 @pytest.mark.parametrize(
@@ -290,7 +327,9 @@ async def test_llm_engine_requires_explicit_enablement_and_a_model() -> None:
     ids=["json", "fenced", "message", "content-blocks", "draft"],
 )
 async def test_llm_engine_accepts_supported_response_shapes(response: object) -> None:
-    engine = LLMExplanationEngine(model=model_returning(response), enabled=True)
+    engine = LLMExplanationEngine(
+        LLMExplanationEngineConfig(model=model_returning(response), enabled=True)
+    )
 
     result = await engine.explain(explanation_context())
 
@@ -311,7 +350,9 @@ async def test_llm_engine_accepts_supported_response_shapes(response: object) ->
     ],
 )
 async def test_llm_engine_rejects_invalid_output(response: str, message: str) -> None:
-    engine = LLMExplanationEngine(model=model_returning(response), enabled=True)
+    engine = LLMExplanationEngine(
+        LLMExplanationEngineConfig(model=model_returning(response), enabled=True)
+    )
 
     with pytest.raises(ValueError, match=message):
         await engine.explain(explanation_context())
@@ -340,12 +381,16 @@ def test_default_denials_are_applied_even_without_a_policy() -> None:
 async def test_llm_never_accepts_generated_disclosure_or_withheld_reasons() -> None:
     context_ = explanation_context(policies=[deny("reasons", reason="Policy.")])
     payload = {"summary": APPROVED_SUMMARY, "reasons": ["Risk 0.91"], "disclosure": ["Model note."]}
-    engine = LLMExplanationEngine(model=model_returning(payload), enabled=True)
+    engine = LLMExplanationEngine(
+        LLMExplanationEngineConfig(model=model_returning(payload), enabled=True)
+    )
     with pytest.raises(ValueError, match="authorized"):
         await engine.explain(context_)
     safe = LLMExplanationEngine(
-        model=model_returning({"summary": APPROVED_SUMMARY, "reasons": [], "disclosure": []}),
-        enabled=True,
+        LLMExplanationEngineConfig(
+            model=model_returning({"summary": APPROVED_SUMMARY, "reasons": [], "disclosure": []}),
+            enabled=True,
+        )
     )
 
     result = await safe.explain(context_)
@@ -366,7 +411,9 @@ async def test_llm_prompt_contains_only_permitted_facts() -> None:
             {"summary": payload["approved_summary"], "reasons": payload["approved_reasons"]}
         )
 
-    engine = LLMExplanationEngine(model=RunnableLambda(capture), enabled=True)
+    engine = LLMExplanationEngine(
+        LLMExplanationEngineConfig(model=RunnableLambda(capture), enabled=True)
+    )
     context_ = evolve(explanation_context(), evidence__0__summary="EVIDENCE_NOT_NEEDED_BY_MODEL")
     result = await engine.explain(context_)
     await engine.explain(explanation_context(policies=[deny("reasons", "supporting_evidence")]))
@@ -397,7 +444,9 @@ async def test_llm_engine_times_out() -> None:
         await asyncio.sleep(1)
         return "{}"
 
-    engine = LLMExplanationEngine(model=RunnableLambda(slow), enabled=True, timeout=0.01)
+    engine = LLMExplanationEngine(
+        LLMExplanationEngineConfig(model=RunnableLambda(slow), enabled=True, timeout=0.01)
+    )
 
     with pytest.raises(TimeoutError):
         await engine.explain(explanation_context())
@@ -417,7 +466,7 @@ async def test_llm_engine_explains_a_recorded_decision_through_a_chat_model() ->
         )
     )
     runtime = XAIRuntime(config=XAIConfig(llm_explanation_enabled=True))
-    runtime.register(LLMExplanationEngine(model=model, enabled=True))
+    runtime.register(LLMExplanationEngine(LLMExplanationEngineConfig(model=model, enabled=True)))
     run = await runtime.start_run(StartRunRequest())
     with runtime.activate_run(run):
         decision = await runtime.record_decision(
@@ -549,7 +598,9 @@ async def test_encoded_denied_action_is_removed_from_partial_explanations(
     engine = (
         StructuredExplanationEngine()
         if kind == "structured"
-        else LLMExplanationEngine(model=RunnableLambda(respond), enabled=True)
+        else LLMExplanationEngine(
+            LLMExplanationEngineConfig(model=RunnableLambda(respond), enabled=True)
+        )
     )
     result = await engine.explain(context_)
 
@@ -595,7 +646,9 @@ async def test_excessive_disclosure_text_fails_before_calling_model(restricted: 
         return APPROVED_JSON
 
     with pytest.raises(ValueError, match="text size limit"):
-        await LLMExplanationEngine(model=RunnableLambda(respond), enabled=True).explain(context_)
+        await LLMExplanationEngine(
+            LLMExplanationEngineConfig(model=RunnableLambda(respond), enabled=True)
+        ).explain(context_)
     assert calls == []
 
 
@@ -640,9 +693,9 @@ async def test_denied_input_details_do_not_reappear_in_output_or_model_prompt(
         payload = json.loads(prompt)
         return json.dumps({"summary": payload["approved_summary"], "reasons": []})
 
-    result = await LLMExplanationEngine(model=RunnableLambda(respond), enabled=True).explain(
-        context_
-    )
+    result = await LLMExplanationEngine(
+        LLMExplanationEngineConfig(model=RunnableLambda(respond), enabled=True)
+    ).explain(context_)
 
     assert secret not in result.model_dump_json()
     assert secret not in prompts[0]
@@ -661,7 +714,9 @@ async def test_engine_metadata_does_not_repeat_a_denied_action(kind: str) -> Non
     engine = (
         StructuredExplanationEngine()
         if kind == "structured"
-        else LLMExplanationEngine(model=RunnableLambda(respond), enabled=True)
+        else LLMExplanationEngine(
+            LLMExplanationEngineConfig(model=RunnableLambda(respond), enabled=True)
+        )
     )
     result = await engine.explain(context_)
 
@@ -695,9 +750,9 @@ async def test_denied_evidence_reference_from_attribution_cannot_leak_indirectly
         payload = json.loads(prompt)
         return json.dumps({"summary": payload["approved_summary"], "reasons": []})
 
-    result = await LLMExplanationEngine(model=RunnableLambda(respond), enabled=True).explain(
-        context_
-    )
+    result = await LLMExplanationEngine(
+        LLMExplanationEngineConfig(model=RunnableLambda(respond), enabled=True)
+    ).explain(context_)
 
     assert str(hidden_id) not in result.model_dump_json()
     assert str(hidden_id) not in prompts[0]
@@ -747,9 +802,9 @@ async def test_restricted_nested_details_are_removed_from_other_explanation_text
         payload = json.loads(prompt)
         return json.dumps({"summary": payload["approved_summary"], "reasons": []})
 
-    result = await LLMExplanationEngine(model=RunnableLambda(respond), enabled=True).explain(
-        context_
-    )
+    result = await LLMExplanationEngine(
+        LLMExplanationEngineConfig(model=RunnableLambda(respond), enabled=True)
+    ).explain(context_)
 
     assert secret not in result.model_dump_json()
     assert secret not in prompts[0]
@@ -793,9 +848,9 @@ async def test_required_audience_identity_and_timestamp_fields_can_be_withheld()
         payload = json.loads(prompt)
         return json.dumps({"summary": payload["approved_summary"], "reasons": []})
 
-    result = await LLMExplanationEngine(model=RunnableLambda(respond), enabled=True).explain(
-        context_
-    )
+    result = await LLMExplanationEngine(
+        LLMExplanationEngineConfig(model=RunnableLambda(respond), enabled=True)
+    ).explain(context_)
 
     assert secret_audience not in result.model_dump_json()
     assert secret_audience not in prompts[0]
@@ -828,7 +883,9 @@ async def test_llm_never_receives_or_returns_denied_action_from_untrusted_output
             {"summary": secret, "reasons": [secret], "disclosure": [f"reveal {secret}"]}
         )
 
-    engine = LLMExplanationEngine(model=RunnableLambda(malicious), enabled=True)
+    engine = LLMExplanationEngine(
+        LLMExplanationEngineConfig(model=RunnableLambda(malicious), enabled=True)
+    )
     with pytest.raises(ValueError, match="authorized"):
         await engine.explain(context_)
 
@@ -907,7 +964,9 @@ async def test_unicode_expansion_beyond_the_disclosure_limit_fails_closed() -> N
 async def test_llm_engine_rejects_unusable_structured_output(
     response: object, message: str
 ) -> None:
-    engine = LLMExplanationEngine(model=model_returning(response), enabled=True)
+    engine = LLMExplanationEngine(
+        LLMExplanationEngineConfig(model=model_returning(response), enabled=True)
+    )
 
     with pytest.raises(ValueError, match=message):
         await engine.explain(explanation_context())
@@ -930,7 +989,9 @@ async def test_llm_prompt_size_is_bounded_before_calling_the_model() -> None:
         return APPROVED_JSON
 
     with pytest.raises(ValueError, match="prompt exceeds the size limit"):
-        await LLMExplanationEngine(model=RunnableLambda(respond), enabled=True).explain(context_)
+        await LLMExplanationEngine(
+            LLMExplanationEngineConfig(model=RunnableLambda(respond), enabled=True)
+        ).explain(context_)
     assert calls == []
 
 
@@ -1444,7 +1505,9 @@ async def test_withhold_related_keeps_clues_out_of_llm_prompts_and_output() -> N
             {"summary": "The decision was recorded.", "reasons": ["Factor risk was 0.91."]}
         )
 
-    engine = LLMExplanationEngine(model=RunnableLambda(leaky), enabled=True)
+    engine = LLMExplanationEngine(
+        LLMExplanationEngineConfig(model=RunnableLambda(leaky), enabled=True)
+    )
     context_ = explanation_context(audience="end_user", policies=[related("selected_action")])
 
     result = await engine.explain(context_)

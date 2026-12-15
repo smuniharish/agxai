@@ -17,11 +17,19 @@ from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExport
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
-from agxai import ObservabilityProvider, OpenTelemetryObservability
+from agxai import (
+    ObservabilityProvider,
+    OpenTelemetryObservability,
+    OpenTelemetryObservabilityConfig,
+)
 
 provider = TracerProvider()
 provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))  # OTEL_EXPORTER_OTLP_ENDPOINT
-runtime.register(OpenTelemetryObservability(tracer_provider=provider, owns_provider=True))
+runtime.register(
+    OpenTelemetryObservability(
+        OpenTelemetryObservabilityConfig(tracer_provider=provider, owns_provider=True)
+    )
+)
 ```
 
 ## What is exported
@@ -59,12 +67,16 @@ complete canonical event as JSON. Its keys are `context`, `event_type`, `id`,
 
 ## Provider ownership
 
-| Constructor | Tracer from | `flush()` | `close()` |
+| Configuration | Tracer from | `flush()` | `close()` |
 | --- | --- | --- | --- |
-| `OpenTelemetryObservability()` | The global tracer provider | No-op | No-op |
-| `OpenTelemetryObservability(tracer_provider=p)` | `p` | Flushes `p` | No-op |
-| `OpenTelemetryObservability(tracer_provider=p, owns_provider=True)` | `p` | Flushes `p` | Shuts `p` down |
-| `OpenTelemetryObservability(tracer)` | The given tracer | No-op | No-op |
+| `OpenTelemetryObservabilityConfig()` | The global tracer provider | No-op | No-op |
+| `OpenTelemetryObservabilityConfig(tracer_provider=p)` | `p` | Flushes `p` | No-op |
+| `OpenTelemetryObservabilityConfig(tracer_provider=p, owns_provider=True)` | `p` | Flushes `p` | Shuts `p` down |
+| `OpenTelemetryObservabilityConfig(tracer=t)` | `t` | No-op | No-op |
+
+`tracer` cannot be combined with `tracer_provider` or `tracer_name`, and
+`owns_provider=True` requires `tracer_provider`; the configuration rejects
+either combination when it is built.
 
 Call `await runtime.close()` at shutdown, so batched spans are exported before the
 process exits.

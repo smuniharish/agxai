@@ -96,25 +96,14 @@ class ProvenanceStoreContract(ABC):
         """Run one scenario to completion; the default is ``asyncio.run``."""
         asyncio.run(scenario)
 
-    def make_query(
-        self,
-        application_id: str,
-        tenant_id: str,
-        *,
-        run_id: UUID | None = None,
-        item_type: type[StoredItem] | type[XAIEvent] | None = None,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> StoreQuery:
-        """Return the store's query for one application and tenant."""
-        return StoreFilter(
-            application_id=application_id,
-            tenant_id=tenant_id,
-            run_id=run_id,
-            item_type=item_type,
-            limit=limit,
-            offset=offset,
-        )
+    def make_query(self, query: StoreFilter) -> StoreQuery:
+        """Return the store's query for ``query``; the default passes it through.
+
+        Override it when the store expects its own `StoreQuery` subclass:
+        translate the `StoreFilter` (application, tenant, optional run and
+        record type, limit, offset) into that type.
+        """
+        return query
 
     def test_write_is_an_idempotent_latest_wins_upsert(self) -> None:
         """Rewriting a record replaces it, and only the latest version is kept."""
@@ -359,6 +348,13 @@ class ProvenanceStoreContract(ABC):
         offset: int = 0,
     ) -> list[StoredItem]:
         query = self.make_query(
-            _APPLICATION, tenant_id, run_id=run_id, item_type=item_type, limit=limit, offset=offset
+            StoreFilter(
+                application_id=_APPLICATION,
+                tenant_id=tenant_id,
+                run_id=run_id,
+                item_type=item_type,
+                limit=limit,
+                offset=offset,
+            )
         )
         return [item async for item in store.query(query)]

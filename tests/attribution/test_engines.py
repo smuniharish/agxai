@@ -10,9 +10,12 @@ from agxai import (
     DecisionFactor,
     Evidence,
     EvidenceAttribution,
+    EvidenceAttributionConfig,
     ExplanationContext,
     HybridAttribution,
+    HybridAttributionConfig,
     RuleBasedAttribution,
+    RuleBasedAttributionConfig,
 )
 from tests.helpers import context, execution, explanation_context
 
@@ -31,11 +34,13 @@ async def test_rule_scores_follow_callable_constant_weight_then_default_preceden
         ],
     )
     engine = RuleBasedAttribution(
-        rules={
-            "by_callable": lambda factor, _: 2 * float(cast("float", factor.value)),
-            "by_constant": 0.25,
-        },
-        normalize=False,
+        RuleBasedAttributionConfig(
+            rules={
+                "by_callable": lambda factor, _: 2 * float(cast("float", factor.value)),
+                "by_constant": 0.25,
+            },
+            normalize=False,
+        )
     )
 
     result = await engine.attribute(ExplanationContext(execution=execution(ctx), decision=decision))
@@ -90,7 +95,7 @@ async def test_conflicting_duplicate_evidence_ids_are_rejected() -> None:
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
 async def test_non_finite_rule_scores_are_rejected(bad: float) -> None:
-    engine = RuleBasedAttribution(rules={"risk": lambda *_: bad})
+    engine = RuleBasedAttribution(RuleBasedAttributionConfig(rules={"risk": lambda *_: bad}))
 
     with pytest.raises(ValueError, match="factor 'risk'"):
         await engine.attribute(explanation_context())
@@ -99,7 +104,9 @@ async def test_non_finite_rule_scores_are_rejected(bad: float) -> None:
 async def test_evidence_attribution_scores_referenced_evidence_and_reports_mean_strength() -> None:
     context_ = explanation_context()
 
-    result = await EvidenceAttribution(normalize=False).attribute(context_)
+    result = await EvidenceAttribution(EvidenceAttributionConfig(normalize=False)).attribute(
+        context_
+    )
 
     scores = {item.label: item.score for item in result.contributions}
     assert scores == {
@@ -133,10 +140,12 @@ async def test_evidence_attribution_without_evidence_has_no_confidence() -> None
 
 
 async def test_hybrid_combines_weighted_sources_deterministically() -> None:
-    result = await HybridAttribution(rule_weight=0.75, evidence_weight=0.25).attribute(
+    result = await HybridAttribution(
+        HybridAttributionConfig(rule_weight=0.75, evidence_weight=0.25)
+    ).attribute(explanation_context())
+    raw = await HybridAttribution(HybridAttributionConfig(normalize=False)).attribute(
         explanation_context()
     )
-    raw = await HybridAttribution(normalize=False).attribute(explanation_context())
 
     assert result.method == "hybrid"
     assert result.normalized
@@ -163,7 +172,9 @@ async def test_hybrid_combines_weighted_sources_deterministically() -> None:
 )
 def test_hybrid_rejects_invalid_weights(weights: tuple[float, float]) -> None:
     with pytest.raises(ValueError, match="attribution weights"):
-        HybridAttribution(rule_weight=weights[0], evidence_weight=weights[1])
+        HybridAttribution(
+            HybridAttributionConfig(rule_weight=weights[0], evidence_weight=weights[1])
+        )
 
 
 finite = st.floats(min_value=-1e6, max_value=1e6, allow_nan=False)
@@ -227,9 +238,11 @@ async def test_scaling_both_weights_does_not_change_normalized_scores(
 ) -> None:
     ctx = _context(factors, strengths)
 
-    base = await HybridAttribution(rule_weight=0.3, evidence_weight=0.7).attribute(ctx)
+    base = await HybridAttribution(
+        HybridAttributionConfig(rule_weight=0.3, evidence_weight=0.7)
+    ).attribute(ctx)
     scaled = await HybridAttribution(
-        rule_weight=0.3 * scale, evidence_weight=0.7 * scale
+        HybridAttributionConfig(rule_weight=0.3 * scale, evidence_weight=0.7 * scale)
     ).attribute(ctx)
 
     assert [c.score for c in scaled.contributions] == pytest.approx(
@@ -247,7 +260,7 @@ async def test_hybrid_weights_are_the_shares_of_each_source(
     factors, strengths, rule_weight, evidence_weight
 ) -> None:
     result = await HybridAttribution(
-        rule_weight=rule_weight, evidence_weight=evidence_weight
+        HybridAttributionConfig(rule_weight=rule_weight, evidence_weight=evidence_weight)
     ).attribute(_context(factors, strengths))
 
     def mass(factor_type_is_rule: bool) -> float:
@@ -274,3 +287,24 @@ async def test_attribution_confidence_is_mean_evidence_strength(strengths) -> No
     assert result.confidence is not None
     assert result.confidence == pytest.approx(expected)
     assert 0 <= result.confidence <= 1
+
+
+def test_attribution_configs_validate_and_are_immutable() -> None:
+    with pytest.raises(ValueError, match="finite"):
+        RuleBasedAttributionConfig(rules={"risk": math.nan})
+    with pytest.raises(ValueError, match="Extra inputs"):
+        RuleBasedAttributionConfig(rules={}, unknown=True)  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="RuleBasedAttribution"):
+        HybridAttributionConfig(rule_based=object())  # type: ignore[arg-type]
+    config = RuleBasedAttributionConfig(rules={"risk": 2})
+    with pytest.raises(ValueError, match="frozen"):
+        config.normalize = False  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        config.rules["risk"] = 3.0  # type: ignore[index]
+    engine = RuleBasedAttribution(config)
+    assert (engine.config, engine.rules, engine.normalize) == (config, {"risk": 2.0}, True)
+    assert EvidenceAttribution(EvidenceAttributionConfig(normalize=False)).normalize is False
+    hybrid = HybridAttribution(HybridAttributionConfig(rule_weight=2, evidence_weight=0))
+    assert (hybrid.rule_weight, hybrid.evidence_weight, hybrid.normalize) == (2.0, 0.0, True)
+    assert hybrid.rule_based.normalize is False
+    assert hybrid.evidence.normalize is False

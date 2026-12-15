@@ -31,21 +31,32 @@ runtime.
 | `capture_fields` | empty | State keys recorded in `SELECTIVE` mode. |
 | `capture_checkpoints` | `True` | For a graph with a checkpointer and a `thread_id`, read the thread's state to record checkpoints, static breakpoints, and `continuation_of`. See [how runs are linked](../guide/how-to/interrupts.md#how-runs-are-linked). |
 | `failure_mode` | `FAIL_OPEN` | What an instrumentation failure does; see [Failure modes](#failure-modes). |
+| `identity_metadata` | `REJECT` | Whether a call's metadata may set the run's application and tenant; see [Identity of a run](#identity-of-a-run). |
 | `llm_explanation_enabled` | `False` | Allows an LLM-backed explanation engine to run. See [LLM-phrased explanations](../guide/how-to/llm-explanations.md). |
 | `max_concurrency` | `32` | Instrumentation operations (writes, emits, policy checks, plugin calls) in flight at once, across all threads and event loops. |
 | `operation_timeout_seconds` | `10.0` | Upper bound for one operation, including the wait for a concurrency slot. |
 
 ## Identity of a run
 
-Each run is stamped with an `ExecutionContext`. The runtime's `application_id`,
-`tenant_id`, and `graph_id` are the defaults. A LangChain config can override
-them per call and adds thread and trace identifiers:
+Each run is stamped with an `ExecutionContext`. The runtime's `application_id`
+and `tenant_id` name the namespace its records are stored, queried, and deleted
+in. Take them from authenticated server-side context, never from the caller; a
+tenant ID is not proof of identity (see
+[Tenant identity is not authentication](../security.md#tenant-identity-is-not-authentication)).
+A LangChain config adds per-call graph, run, thread, and trace identifiers:
 
 ```python
+def runtime_for(tenant_id: str) -> XAIRuntime:
+    # tenant_id comes from your verified session or token.
+    return XAIRuntime(XAIConfig(application_id="payments", tenant_id=tenant_id))
+
+
+runtime = runtime_for(session.tenant_id)
+graph = runtime.instrument(app)
 await graph.ainvoke(
     payload,
     {
-        "metadata": {"xai_tenant_id": "globex", "trace_id": "req-8841"},
+        "metadata": {"trace_id": "req-8841"},
         "configurable": {"thread_id": "review-42"},
     },
 )
@@ -53,11 +64,34 @@ await graph.ainvoke(
 
 | Source | Becomes |
 | --- | --- |
-| `metadata["xai_application_id"]`, `["xai_tenant_id"]`, `["xai_graph_id"]` | The run's application, tenant, and graph IDs |
+| `metadata["xai_application_id"]`, `["xai_tenant_id"]` | Checked against the runtime's IDs; see `identity_metadata` below |
+| `metadata["xai_graph_id"]` | The run's graph ID |
 | `metadata["xai_run_id"]` (a UUID) | The run ID, to reuse an ID from your own system. Otherwise a random UUID. It must name a new run; see [Run IDs are unique](#run-ids-are-unique). |
 | `metadata["trace_id"]` | `trace_id`, for correlation with tracing tools |
 | `configurable["thread_id"]`, `["checkpoint_id"]` | `thread_id` and `checkpoint_id` |
 | Other metadata keys | `ExecutionContext.metadata`, after [redaction](../guide/concepts/policies.md#redaction) |
+
+`identity_metadata` decides what `xai_application_id` and `xai_tenant_id` do:
+
+| Mode | Metadata naming another application or tenant |
+| --- | --- |
+| `REJECT` (default) | `ValueError` before the run starts or the graph runs. Metadata naming the configured IDs is accepted. |
+| `IGNORE` | Ignored; the run uses the configured IDs. |
+| `TRUSTED` | Sets the run's application and tenant. |
+
+`TRUSTED` is for one internal service that records runs for several tenants and
+builds the metadata itself from authenticated context. Never use it where a
+caller's config reaches the graph:
+
+```python
+# Trusted internal use only: the metadata is built by this service,
+# not received from a client.
+runtime = XAIRuntime(
+    XAIConfig(application_id="payments", identity_metadata=IdentityMetadataMode.TRUSTED)
+)
+graph = runtime.instrument(app)
+await graph.ainvoke(payload, {"metadata": {"xai_tenant_id": job.verified_tenant_id}})
+```
 
 Instrumented calls add the run ID to the metadata the graph receives, under
 `RUN_ID_METADATA_KEY` (`"agxai_run_id"`), so nodes can read it and

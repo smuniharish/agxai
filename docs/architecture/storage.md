@@ -48,10 +48,10 @@ with the same semantics.
 `InMemoryProvenanceStore` needs no setup:
 
 - **Thread-safe.** Synchronous and asynchronous calls can share it.
-- **Copy-free.** Records are immutable, so it keeps and returns them as
-  written, without copying.
-- **Deterministic.** Query results are sorted by timestamp, event sequence,
-  and ID.
+- **Immutable results.** Records are immutable, so a record a query returns
+  cannot be changed by the caller or affect the stored one.
+- **Deterministic.** Query results have a stable order: by timestamp, then
+  event order within a run, then ID.
 
 It keeps records until `delete_run` removes them or the process exits, which
 suits development, tests, and explaining runs within the same process. It is
@@ -235,4 +235,5 @@ pytest collects the inherited `test_*` methods directly; for `unittest`, also
 inherit `unittest.TestCase`. The kit needs neither pytest nor an async plugin.
 Each check runs its scenario with `asyncio.run`; override
 `run_scenario` when your driver needs a particular event loop, and
-`make_query` when your store expects its own `StoreQuery` subclass.
+`make_query`, which receives one `StoreFilter`, when your store expects its own
+`StoreQuery` subclass.

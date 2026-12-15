@@ -17,6 +17,7 @@ Names that start with an underscore are private. Full reference:
 - [Records](#records)
 - [Enumerations](#enumerations)
 - [Capabilities and providers](#capabilities-and-providers)
+- [Built-in providers](#built-in-providers)
 - [Errors](#errors)
 
 ## Runtime
@@ -26,8 +27,10 @@ class XAIRuntime:
     def __init__(self, config: XAIConfig | None = None) -> None: ...
 ```
 
-Every AGXAI-owned public operation takes exactly one request object. The
-runtime's application, tenant, and graph IDs and the custom state selector are
+Every input-bearing public operation accepts one typed request or configuration
+object. Lifecycle operations and property accessors do not require request
+objects. Framework-mandated callback and protocol signatures retain their
+required external contracts. The runtime's application, tenant, and graph IDs and the custom state selector are
 `XAIConfig` fields; plugins are added with `runtime.plugins.add(plugin)`.
 
 Instrumentation and runs:
@@ -49,7 +52,8 @@ Instrumentation and runs:
 
 ## Recording
 
-Every method is a coroutine that takes exactly one request model, records into
+Every method is a coroutine that takes one request model (`record_artifact`
+takes the canonical artifact itself), records into
 `current_run` (set it with `activate_run(run)` outside an instrumented call),
 and returns the immutable record it created. That same object is what the
 run's collections (`run.evidence`, `run.decisions`, `run.artifacts`) hold, so no
@@ -108,15 +112,19 @@ Providers and lifecycle:
 | `capture_fields` | `frozenset()` | State keys recorded in `SELECTIVE` mode. |
 | `capture_checkpoints` | `True` | Read checkpointed threads' state to record checkpoints, static breakpoints, and `continuation_of`. |
 | `failure_mode` | `FailureMode.FAIL_OPEN` | What an instrumentation failure does. |
+| `identity_metadata` | `IdentityMetadataMode.REJECT` | What `xai_application_id`/`xai_tenant_id` in call metadata may do: `REJECT` raises `ValueError` for another application or tenant, `IGNORE` uses the configured IDs, `TRUSTED` lets metadata your server builds choose. |
 | `llm_explanation_enabled` | `False` | Allow a registered `LLMExplanationEngine` to run. |
 | `max_concurrency` | `32` | Instrumentation operations in flight at once. |
 | `operation_timeout_seconds` | `10.0` | Budget for one operation, including the wait for a slot. |
 
-Per-call identity comes from the LangChain config:
+Per-call identity comes from the LangChain config. Application and tenant are a
+namespace, not authentication: take them from authenticated server-side context
+in `XAIConfig`, never from a caller's config.
 
 | Config entry | Becomes |
 | --- | --- |
-| `metadata["xai_application_id"]`, `["xai_tenant_id"]`, `["xai_graph_id"]` | The run's application, tenant, and graph IDs |
+| `metadata["xai_application_id"]`, `["xai_tenant_id"]` | Handled by `identity_metadata`; by default another value than the configured one raises `ValueError` |
+| `metadata["xai_graph_id"]` | The run's graph ID |
 | `metadata["xai_run_id"]` | The run ID (a UUID string). It must name a new run within the application and tenant: `start_run` raises `ValueError` for an ID in use in this runtime, deleted by it, or found in the store. Never share one between processes. |
 | `metadata["trace_id"]` | `ExecutionContext.trace_id` |
 | `configurable["thread_id"]`, `["checkpoint_id"]` | `thread_id`, `checkpoint_id` |
@@ -181,6 +189,7 @@ Top-level records have an `id`, a `timestamp`, and a `context`
 | `EvidenceType` | `STATE`, `TOOL_RESULT`, `RETRIEVAL_DOCUMENT`, `MEMORY`, `RULE`, `POLICY`, `MODEL_OUTPUT`, `CUSTOM`; any string is accepted |
 | `CaptureMode` | `FULL`, `DELTA`, `SELECTIVE`, `CUSTOM`, `NONE` |
 | `FailureMode` | `FAIL_OPEN`, `FAIL_CLOSED`, `STRICT` |
+| `IdentityMetadataMode` | `REJECT`, `IGNORE`, `TRUSTED` |
 | `ExecutionStatus` | `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED`, `INTERRUPTED` |
 | `HumanInteractionType` | `INTERRUPT`, `APPROVAL`, `REJECTION`, `EDIT`, `RESUME` |
 | `PolicyAction` | `CAPTURE`, `EXPOSE` |
@@ -193,12 +202,12 @@ subclasses, and `register` raises `TypeError` when it subclasses none.
 
 | Capability | Default | Contract |
 | --- | --- | --- |
-| `ProvenanceStore` | `InMemoryProvenanceStore` | Implement `write`, `get`, `query`, `parents`, `children`, `delete_run`; `lineage` and `close` are inherited. Verify with `agxai.testing.ProvenanceStoreContract`. |
-| `ObservabilityProvider` | `NoOpObservability` | Implement `async emit(event)`; `flush` and `close` are optional; set `supports_run_deletion = True` and implement `async delete_run(context) -> int` to take part in `XAIRuntime.delete_run`. Built in: `LangfuseObservability(*, client=None, owns_client=False)`, `OpenTelemetryObservability(*, tracer=None, tracer_provider=None, owns_provider=False)` |
+| `ProvenanceStore` | `InMemoryProvenanceStore` | Implement `async write(item)`, `async get(lookup: RecordLookup)`, `query(query: StoreQuery)` (an async iterator), `async parents(lookup: RecordLookup)`, `async children(lookup: RecordLookup)`, `async delete_run(context: ExecutionContext) -> int`; `async lineage(query: LineageQuery)` and `close()` are inherited. Verify with `agxai.testing.ProvenanceStoreContract`. |
+| `ObservabilityProvider` | `NoOpObservability` | Implement `async emit(event)`; `flush` and `close` are optional; set `supports_run_deletion = True` and implement `async delete_run(context) -> int` to take part in `XAIRuntime.delete_run`. Built in: `LangfuseObservability`, `OpenTelemetryObservability`; a custom adapter can subclass `ObservabilityAdapter` for de-duplication and lifecycle handling |
 | `PolicyProvider` | `DefaultPolicyProvider` | Implement `async evaluate(context: ExplanationContext) -> PolicyDecision`, returning the `EXPOSE` decision for `context.audience` |
 | `CapturePolicy` | `DefaultCapturePolicy` | Implement `async evaluate(event: CanonicalEvent) -> PolicyDecision`; `allowed=False` drops the event. |
 | `AttributionEngine` | `HybridAttribution` | Implement `async attribute(context) -> AttributionResult`. Also built in: `RuleBasedAttribution`, `EvidenceAttribution` |
-| `ExplanationEngine` | `StructuredExplanationEngine` | Implement `async explain(context) -> Explanation`; set `requires_llm = True` if it calls a model. Also built in: `LLMExplanationEngine(*, model=None, enabled=False, timeout=30.0)`, which also needs `XAIConfig(llm_explanation_enabled=True)` |
+| `ExplanationEngine` | `StructuredExplanationEngine` | Implement `async explain(context) -> Explanation`; set `requires_llm = True` if it calls a model. Also built in: `LLMExplanationEngine`, which also needs `XAIConfig.llm_explanation_enabled` set to true |
 
 `XAIPlugin` subclasses, added with `runtime.plugins.add(plugin)`, receive every
 evidence, decision, and memory record through `async record(artifact)`;
@@ -220,8 +229,36 @@ authorized sections. An exposure `PolicyDecision` withholds a section (`reasons`
 the section is in `denied_fields`, or when `allowed_fields` is non-empty and
 does not name it. Each withheld section is announced in `disclosure`.
 
-`StoreFilter(application_id, tenant_id, run_id=None, item_type=None, limit=100, offset=0)`
-queries a store: `[item async for item in store.query(StoreFilter(...))]`.
+A `StoreFilter` (see [Built-in providers](#built-in-providers)) queries a
+store: `[item async for item in store.query(StoreFilter(...))]`.
+
+## Built-in providers
+
+Each built-in provider takes at most one argument: its configuration object.
+Configuration objects are immutable and validate their values when created.
+
+| Name | Signature | Notes |
+| --- | --- | --- |
+| `InMemoryProvenanceStore` | `InMemoryProvenanceStore()` | Default store; records live for the life of the process |
+| `StoreFilter` | `StoreFilter(application_id, tenant_id, run_id=None, item_type=None, limit=100, offset=0)` | Query for `ProvenanceStore.query` |
+| `NoOpObservability` | `NoOpObservability()` | Default observability provider |
+| `ObservabilityAdapter` | `ObservabilityAdapter(config=None)` | Base class for custom adapters |
+| `ObservabilityAdapterConfig` | `ObservabilityAdapterConfig(*, deduplication_window=4096)` | `0` disables duplicate suppression |
+| `LangfuseObservability` | `LangfuseObservability(config=None)` | Optional extra `agxai[langfuse]` |
+| `LangfuseObservabilityConfig` | `LangfuseObservabilityConfig(*, deduplication_window=4096, client=None, owns_client=False)` | Without `client`, the shared SDK client is used and never closed; `owns_client=True` requires `client` |
+| `OpenTelemetryObservability` | `OpenTelemetryObservability(config=None)` | Optional extra `agxai[otel]` |
+| `OpenTelemetryObservabilityConfig` | `OpenTelemetryObservabilityConfig(*, deduplication_window=4096, tracer=None, tracer_provider=None, tracer_name=None, owns_provider=False)` | `tracer` excludes `tracer_provider` and `tracer_name`; `owns_provider=True` requires `tracer_provider` |
+| `DefaultPolicyProvider` | `DefaultPolicyProvider()` | Default exposure policy |
+| `DefaultCapturePolicy` | `DefaultCapturePolicy()` | Default capture policy |
+| `HybridAttribution` | `HybridAttribution(config=None)` | Default attribution engine |
+| `HybridAttributionConfig` | `HybridAttributionConfig(*, rule_based=None, evidence=None, rule_weight=0.5, evidence_weight=0.5, normalize=True)` | Weights are finite, non-negative, and not both zero |
+| `RuleBasedAttribution` | `RuleBasedAttribution(config=None)` | |
+| `RuleBasedAttributionConfig` | `RuleBasedAttributionConfig(*, rules={}, normalize=True)` | A rule is a finite constant or a function of the factor |
+| `EvidenceAttribution` | `EvidenceAttribution(config=None)` | |
+| `EvidenceAttributionConfig` | `EvidenceAttributionConfig(*, normalize=True)` | |
+| `StructuredExplanationEngine` | `StructuredExplanationEngine()` | Default explanation engine |
+| `LLMExplanationEngine` | `LLMExplanationEngine(config=None)` | |
+| `LLMExplanationEngineConfig` | `LLMExplanationEngineConfig(*, model=None, enabled=False, timeout=30.0)` | `enabled=True` requires `model`; `timeout` is a finite number of seconds above zero |
 
 ## Errors
 

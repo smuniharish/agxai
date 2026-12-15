@@ -16,7 +16,7 @@ import uuid
 import pytest
 
 from agxai.core import ExecutionStartedEvent
-from agxai.observability import LangfuseObservability
+from agxai.observability import LangfuseObservability, LangfuseObservabilityConfig
 from tests.helpers import context
 
 pytestmark = pytest.mark.live
@@ -32,7 +32,7 @@ async def test_langfuse_adapter_events_are_queryable_through_the_api() -> None:
     httpx = pytest.importorskip("httpx")
 
     client = langfuse.Langfuse(public_key=public_key, secret_key=secret_key, host=host)
-    adapter = LangfuseObservability(client=client)
+    adapter = LangfuseObservability(LangfuseObservabilityConfig(client=client))
     trace_id = uuid.uuid4().hex
     try:
         for sequence in range(3):

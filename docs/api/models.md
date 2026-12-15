@@ -90,6 +90,8 @@ also importable from `agxai`.
 
 ::: agxai.core.models.FailureMode
 
+::: agxai.core.models.IdentityMetadataMode
+
 ::: agxai.core.models.ExecutionStatus
 
 ::: agxai.core.models.ToolStatus

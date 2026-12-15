@@ -24,7 +24,9 @@ from agxai import (
     ExplanationEngine,
     FailureMode,
     FinishRunRequest,
+    IdentityMetadataMode,
     LLMExplanationEngine,
+    LLMExplanationEngineConfig,
     MemoryOperation,
     NodeExecution,
     ObservabilityProvider,
@@ -117,7 +119,7 @@ def test_every_capability_has_a_working_default_that_registration_replaces() -> 
 
 
 def test_context_from_config_applies_overrides_and_sanitizes_metadata() -> None:
-    runtime = make_runtime()
+    runtime = make_runtime(identity_metadata=IdentityMetadataMode.TRUSTED)
     run_id = "4f8f6f1e-7a7b-4f2c-9f8a-0d6c2f1d9b11"
 
     ctx = runtime.context_from_config(
@@ -141,6 +143,58 @@ def test_context_from_config_applies_overrides_and_sanitizes_metadata() -> None:
     assert ctx.metadata == {"trace_id": "trace-1", "api_key": REDACTED, "team": "risk"}
     with pytest.raises(ValueError, match="xai_run_id"):
         runtime.context_from_config({"metadata": {"xai_run_id": "not-a-uuid"}})
+
+
+CALLER_IDENTITY = {"xai_application_id": "other-app", "xai_tenant_id": "tenant-b"}
+
+
+@pytest.mark.parametrize("key", sorted(CALLER_IDENTITY))
+def test_caller_metadata_cannot_choose_another_namespace_by_default(key: str) -> None:
+    runtime = make_runtime()
+    assert runtime.config.identity_metadata is IdentityMetadataMode.REJECT
+
+    with pytest.raises(ValueError, match=f"{key}.*authenticated server-side context"):
+        runtime.context_from_config({"metadata": {key: CALLER_IDENTITY[key]}})
+
+
+def test_metadata_naming_the_configured_namespace_and_a_graph_or_run_is_accepted() -> None:
+    runtime = make_runtime()
+    run_id = uuid4()
+
+    ctx = runtime.context_from_config(
+        {
+            "metadata": {
+                "xai_application_id": "app",
+                "xai_tenant_id": "tenant",
+                "xai_graph_id": "g2",
+                "xai_run_id": str(run_id),
+            }
+        }
+    )
+
+    assert (ctx.application_id, ctx.tenant_id, ctx.graph_id, ctx.run_id) == (
+        "app",
+        "tenant",
+        "g2",
+        run_id,
+    )
+
+
+def test_ignored_caller_identity_keeps_the_configured_namespace() -> None:
+    runtime = make_runtime(identity_metadata=IdentityMetadataMode.IGNORE)
+
+    ctx = runtime.context_from_config({"metadata": {**CALLER_IDENTITY, "xai_graph_id": "g2"}})
+
+    assert (ctx.application_id, ctx.tenant_id, ctx.graph_id) == ("app", "tenant", "g2")
+    assert ctx.metadata == {}
+
+
+def test_trusted_metadata_sets_the_namespace() -> None:
+    runtime = make_runtime(identity_metadata=IdentityMetadataMode.TRUSTED)
+
+    ctx = runtime.context_from_config({"metadata": {"xai_tenant_id": "tenant-b"}})
+
+    assert (ctx.application_id, ctx.tenant_id) == ("app", "tenant-b")
 
 
 async def test_run_lifecycle_records_ordered_events_and_final_status() -> None:
@@ -501,7 +555,9 @@ async def test_cancelled_finalization_can_be_resumed_without_duplicates() -> Non
 
 
 async def test_start_run_rejects_a_context_that_redaction_would_change() -> None:
-    runtime = make_runtime(redaction_patterns=(r"CUST-\d+",))
+    runtime = make_runtime(
+        redaction_patterns=(r"CUST-\d+",), identity_metadata=IdentityMetadataMode.TRUSTED
+    )
     unsafe = runtime.context_from_config({"metadata": {"xai_tenant_id": "CUST-4242"}})
 
     with pytest.raises(ValueError, match="unsafe identifier"):
@@ -1510,7 +1566,11 @@ async def test_external_explanation_context_uses_runtime_redaction_before_llm(
     runtime = make_runtime(
         llm_explanation_enabled=True, redaction_patterns=(r"CUST-\d+", "selected_action")
     )
-    runtime.register(LLMExplanationEngine(model=RunnableLambda(respond), enabled=True))
+    runtime.register(
+        LLMExplanationEngine(
+            LLMExplanationEngineConfig(model=RunnableLambda(respond), enabled=True)
+        )
+    )
     original = explanation_context()
     assert original.decision is not None
     original = evolve(
@@ -1604,7 +1664,15 @@ async def test_llm_gate_fails_fast_before_any_policy_or_model_work() -> None:
             raise AssertionError("must not be called")
 
     runtime.register(RecordingPolicy())
-    runtime.register(LLMExplanationEngine(enabled=True))
+
+    from langchain_core.runnables import RunnableLambda
+
+    def never(_: object) -> str:
+        raise AssertionError("must not be called")
+
+    runtime.register(
+        LLMExplanationEngine(LLMExplanationEngineConfig(model=RunnableLambda(never), enabled=True))
+    )
 
     with pytest.raises(XAIInstrumentationError, match="disabled in XAIConfig"):
         await runtime.explain(explanation_context())

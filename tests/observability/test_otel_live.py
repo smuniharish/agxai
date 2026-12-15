@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from agxai.core import ExecutionStartedEvent
-from agxai.observability import OpenTelemetryObservability
+from agxai.observability import OpenTelemetryObservability, OpenTelemetryObservabilityConfig
 from tests.helpers import context
 
 if TYPE_CHECKING:
@@ -47,7 +47,9 @@ async def test_otel_adapter_exports_spans_to_a_collector() -> None:
     provider.add_span_processor(
         BatchSpanProcessor(ConfirmedExporter(endpoint=f"{endpoint}/v1/traces"))
     )
-    adapter = OpenTelemetryObservability(tracer_provider=provider, owns_provider=True)
+    adapter = OpenTelemetryObservability(
+        OpenTelemetryObservabilityConfig(tracer_provider=provider, owns_provider=True)
+    )
     try:
         for sequence in range(3):
             await adapter.emit(ExecutionStartedEvent(context=context(), sequence=sequence))

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .base import (
-    DEFAULT_DEDUPLICATION_WINDOW,
     ObservabilityAdapter,
+    ObservabilityAdapterConfig,
     correlation_fields,
     event_payload,
     optional_import,
@@ -36,6 +37,30 @@ def langfuse_trace_context(context: ExecutionContext) -> TraceContext:
     return {"trace_id": context.run_id.hex}
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LangfuseObservabilityConfig(ObservabilityAdapterConfig):
+    """Configuration of a `LangfuseObservability`, and its only constructor argument.
+
+    Raises:
+        ValueError: If ``owns_client`` is set without an injected ``client``,
+            or the inherited ``deduplication_window`` is invalid.
+        TypeError: If ``owns_client`` is not a ``bool``.
+    """
+
+    client: Langfuse | None = None
+    """The Langfuse client; defaults to the SDK's shared ``langfuse.get_client()``."""
+    owns_client: bool = False
+    """Whether `LangfuseObservability.close` shuts ``client`` down."""
+
+    def __post_init__(self) -> None:
+        super(LangfuseObservabilityConfig, self).__post_init__()
+        if not isinstance(self.owns_client, bool):
+            raise TypeError("owns_client must be a bool")
+        if self.owns_client and self.client is None:
+            # The shared SDK client belongs to the process, never to one adapter.
+            raise ValueError("owns_client requires an injected client")
+
+
 class LangfuseObservability(ObservabilityAdapter):
     """Emit each canonical event as a Langfuse event observation.
 
@@ -44,21 +69,19 @@ class LangfuseObservability(ObservabilityAdapter):
     one run share one Langfuse trace (see `langfuse_trace_context`). The client
     batches and exports observations in the background. Without an injected
     client the adapter uses the SDK's shared ``langfuse.get_client()``. Clients
-    are borrowed by default; set ``owns_client=True`` only when the caller
-    explicitly accepts responsibility for shutting down that client.
+    are borrowed by default; set ``owns_client=True`` on an injected client
+    only when the adapter should shut that client down on `close`. The shared
+    SDK client is never shut down by the adapter.
     """
 
-    def __init__(
-        self,
-        *,
-        client: Langfuse | None = None,
-        owns_client: bool = False,
-        deduplication_window: int = DEFAULT_DEDUPLICATION_WINDOW,
-    ) -> None:
-        super().__init__(deduplication_window=deduplication_window)
-        self._owns_client = owns_client
+    def __init__(self, config: LangfuseObservabilityConfig | None = None) -> None:
+        config = config or LangfuseObservabilityConfig()
+        super().__init__(config)
+        self._owns_client = config.owns_client
         self.client: Langfuse = (
-            client if client is not None else optional_import("langfuse", "langfuse").get_client()
+            config.client
+            if config.client is not None
+            else optional_import("langfuse", "langfuse").get_client()
         )
 
     async def _emit(self, event: CanonicalEvent) -> None:

@@ -59,27 +59,32 @@ def build_graph(runtime: XAIRuntime, model: Any):
 
 async def main() -> None:
     runtime = XAIRuntime(XAIConfig(graph_id="fraud-review-nested"))
-    async with chat_model() as model:
-        graph = runtime.instrument(build_graph(runtime, model))
-        with runtime.collect_runs() as runs:
-            result = await graph.ainvoke({"query": "Transaction txn-8841 is $9200. Is it risky?"})
-    (run,) = runs
+    try:
+        async with chat_model() as model:
+            graph = runtime.instrument(build_graph(runtime, model))
+            with runtime.collect_runs() as runs:
+                result = await graph.ainvoke(
+                    {"query": "Transaction txn-8841 is $9200. Is it risky?"}
+                )
+        (run,) = runs
 
-    print(f"Answer: {result['answer']}")
-    show(
-        "One run for the whole call",
-        {
-            "outer_nodes": [
-                node.node_id for node in run.execution.nodes if node.parent_node_id is None
-            ],
-            "tool_calls": [item.tool_name for item in run.execution.tools],
-            "decisions": [item.selected_action for item in run.decisions],
-        },
-    )
-    explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.END_USER)
-    )
-    show("Explanation", explanation.model_dump(mode="json", include={"summary", "reasons"}))
+        print(f"Answer: {result['answer']}")
+        show(
+            "One run for the whole call",
+            {
+                "outer_nodes": [
+                    node.node_id for node in run.execution.nodes if node.parent_node_id is None
+                ],
+                "tool_calls": [item.tool_name for item in run.execution.tools],
+                "decisions": [item.selected_action for item in run.decisions],
+            },
+        )
+        explanation = await runtime.explain_decision(
+            ExplanationRequest(decision_id=run.decisions[-1].id, audience=Audience.END_USER)
+        )
+        show("Explanation", explanation.model_dump(mode="json", include={"summary", "reasons"}))
+    finally:
+        await runtime.close()
 
 
 if __name__ == "__main__":

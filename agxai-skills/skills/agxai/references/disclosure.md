@@ -53,10 +53,18 @@ The structured engine is deterministic and needs no model. To have a model
 select from approved sentences, both opt-ins are required:
 
 ```python
-from agxai import ExplanationEngine, LLMExplanationEngine, XAIConfig, XAIRuntime
+from agxai import (
+    ExplanationEngine,
+    LLMExplanationEngine,
+    LLMExplanationEngineConfig,
+    XAIConfig,
+    XAIRuntime,
+)
 
 runtime = XAIRuntime(XAIConfig(llm_explanation_enabled=True, operation_timeout_seconds=60))
-runtime.register(LLMExplanationEngine(model=model, enabled=True, timeout=45))
+runtime.register(
+    LLMExplanationEngine(LLMExplanationEngineConfig(model=model, enabled=True, timeout=45))
+)
 ```
 
 The model receives only the approved summary and reasons, schema, and fixed

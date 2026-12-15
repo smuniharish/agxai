@@ -8,6 +8,7 @@ import threading
 from abc import abstractmethod
 from collections import OrderedDict
 from concurrent.futures import Future
+from dataclasses import dataclass
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
@@ -63,6 +64,27 @@ def correlation_fields(event: CanonicalEvent) -> dict[str, str]:
     return fields
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ObservabilityAdapterConfig:
+    """Settings shared by every `ObservabilityAdapter`, and the base of each adapter's config.
+
+    Built-in adapters extend it (`LangfuseObservabilityConfig`,
+    `OpenTelemetryObservabilityConfig`); a custom adapter passes it, or its own
+    subclass of it, to ``super().__init__``.
+
+    Raises:
+        ValueError: If ``deduplication_window`` is not a non-negative integer.
+    """
+
+    deduplication_window: int = DEFAULT_DEDUPLICATION_WINDOW
+    """How many recent successful events are remembered to drop duplicates; ``0`` disables it."""
+
+    def __post_init__(self) -> None:
+        window = self.deduplication_window
+        if isinstance(window, bool) or not isinstance(window, int) or window < 0:
+            raise ValueError("deduplication_window must be a non-negative integer")
+
+
 class ObservabilityAdapter(ObservabilityProvider):
     """Base class adding safe lifecycle handling to an `ObservabilityProvider`.
 
@@ -75,11 +97,9 @@ class ObservabilityAdapter(ObservabilityProvider):
     Emits are not serialized, so concurrent events reach the backend concurrently.
     """
 
-    def __init__(self, *, deduplication_window: int = DEFAULT_DEDUPLICATION_WINDOW) -> None:
-        if deduplication_window < 0:
-            raise ValueError("deduplication_window must not be negative")
+    def __init__(self, config: ObservabilityAdapterConfig | None = None) -> None:
         self._closed = False
-        self._window = deduplication_window
+        self._window = (config or ObservabilityAdapterConfig()).deduplication_window
         self._seen: OrderedDict[_EventKey, None] = OrderedDict()
         self._pending: dict[_EventKey, Future[None]] = {}
         self._lock = threading.Lock()

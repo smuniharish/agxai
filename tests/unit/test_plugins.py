@@ -17,8 +17,8 @@ from agxai.policy import REDACTED
 from tests.helpers import RecordingPlugin, context
 
 
-def manager_with(plugins: list[XAIPlugin], **hooks: Any) -> PluginManager:
-    manager = PluginManager(**hooks)
+def manager_with(plugins: list[XAIPlugin]) -> PluginManager:
+    manager = PluginManager()
     for plugin in plugins:
         manager.add(plugin)
     return manager
@@ -207,7 +207,8 @@ async def test_malformed_prebuilt_artifacts_are_rejected_without_exposing_values
 
 async def test_custom_preparation_cannot_bypass_plugin_sanitization() -> None:
     plugin = RecordingPlugin()
-    manager = manager_with([plugin], _prepare=lambda artifact: artifact)
+    manager = PluginManager._bound(lambda artifact: artifact, lambda: None)
+    manager.add(plugin)
     artifact = Evidence(
         evidence_type="rule", context=context(), metadata={"password": "PREPARATION_SECRET"}
     )
@@ -423,3 +424,30 @@ async def test_repeated_cancellation_of_close_still_waits_for_plugin_cleanup() -
     with pytest.raises(asyncio.CancelledError):
         await closer
     assert plugin.log == ["plugin.close"]
+
+
+def test_the_public_constructor_accepts_no_internal_hooks() -> None:
+    with pytest.raises(TypeError):
+        PluginManager(_prepare=lambda artifact: artifact)  # pyrefly: ignore[unexpected-keyword]
+    with pytest.raises(TypeError):
+        PluginManager(lambda artifact: artifact)  # pyrefly: ignore[bad-argument-count]
+
+
+async def test_the_runtime_wires_its_manager_through_the_internal_factory() -> None:
+    prepared: list[object] = []
+    admitted: list[bool] = []
+
+    def prepare(artifact: Any) -> Any:
+        prepared.append(artifact)
+        return artifact
+
+    plugin = RecordingPlugin()
+    manager = PluginManager._bound(prepare, lambda: admitted.append(True))
+    manager.add(plugin)
+
+    await manager.record(Evidence(evidence_type="rule", context=context()))
+    await manager.flush()
+
+    assert len(prepared) == 1
+    assert admitted == [True]
+    assert len(plugin.artifacts) == 1

@@ -8,7 +8,7 @@ from typing import Any, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
-from .core.models import CaptureMode, FailureMode
+from .core.models import CaptureMode, FailureMode, IdentityMetadataMode
 from .policy import Redactor
 
 type StateSelector = Callable[[Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]]
@@ -42,6 +42,23 @@ class XAIConfig(BaseModel):
         default="default", min_length=1, description="Default tenant identifier."
     )
     graph_id: str = Field(default="graph", min_length=1, description="Default graph identifier.")
+    identity_metadata: IdentityMetadataMode = Field(
+        default=IdentityMetadataMode.REJECT,
+        description=(
+            "Whether a call's metadata (`xai_application_id`, `xai_tenant_id` "
+            "in a `RunnableConfig` or the mapping given to "
+            "`XAIRuntime.context_from_config`) may set the run's application "
+            "and tenant, the namespace its records are stored, read, and "
+            "deleted in. `REJECT` (default) raises `ValueError` when the "
+            "metadata names another application or tenant than this "
+            "configuration. `IGNORE` uses this configuration's IDs whatever "
+            "the metadata says. `TRUSTED` lets the metadata choose: use it only "
+            "when your server builds that metadata from authenticated context, "
+            "never when it forwards a caller's config. `xai_graph_id` and "
+            "`xai_run_id` name a graph and a new run inside the namespace and "
+            "are accepted in every mode."
+        ),
+    )
     capture_state: CaptureMode = Field(
         default=CaptureMode.DELTA,
         description=(

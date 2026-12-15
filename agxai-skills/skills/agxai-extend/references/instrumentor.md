@@ -20,9 +20,10 @@ and `agxai.integrations`. It needs no framework package.
   recording error goes to `runtime.errors`. Inside an active run of the same
   runtime it yields that run instead, so nested calls join the outer run.
 - `config` is a mapping with optional `metadata` and `configurable` sections.
-  The `metadata` keys `trace_id`, `xai_application_id`, `xai_tenant_id`,
-  `xai_graph_id`, and `xai_run_id` override the runtime's identity for one
-  call.
+  The `metadata` keys `trace_id`, `xai_graph_id`, and `xai_run_id` set those
+  identifiers for one call. `xai_application_id` and `xai_tenant_id` follow
+  `XAIConfig.identity_metadata` (by default another value than the configured
+  one raises `ValueError`); never pass caller-controlled identity through.
 
 ## Choosing the boundary
 

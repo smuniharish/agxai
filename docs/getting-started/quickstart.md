@@ -111,6 +111,8 @@ graph = runtime.instrument(builder.compile())
 
 `collect_runs()` hands you the run started by the call, so you can explain it
 after the call returns.
+Close the runtime when your application shuts down; `close()` flushes, then
+closes the store, the observability provider, and every plugin.
 
 ```python
 import asyncio
@@ -119,18 +121,21 @@ from agxai import Audience, ExplanationRequest
 
 
 async def main() -> None:
-    with runtime.collect_runs() as runs:
-        result = await graph.ainvoke({"amount": 9200.0})
-    (run,) = runs
+    try:
+        with runtime.collect_runs() as runs:
+            result = await graph.ainvoke({"amount": 9200.0})
+        (run,) = runs
 
-    print(result)
-    print([f"{node.node_id}: {node.status}" for node in run.execution.nodes])
+        print(result)
+        print([f"{node.node_id}: {node.status}" for node in run.execution.nodes])
 
-    explanation = await runtime.explain_decision(
-        ExplanationRequest(decision_id=run.decisions[0].id, audience=Audience.AUDITOR)
-    )
-    print(explanation.summary)
-    print(explanation.reasons)
+        explanation = await runtime.explain_decision(
+            ExplanationRequest(decision_id=run.decisions[0].id, audience=Audience.AUDITOR)
+        )
+        print(explanation.summary)
+        print(explanation.reasons)
+    finally:
+        await runtime.close()
 
 
 asyncio.run(main())

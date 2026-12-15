@@ -10,16 +10,17 @@ handled.
 ## Runs
 
 A `Run` is the in-memory handle on one execution. Only the runtime changes its
-`Execution` and semantic records. Records are immutable, so the run shares
-them instead of copying them: every `record_*` method returns the record it
-recorded, `run.artifacts`, `run.evidence`, and `run.decisions` return tuples
-of the recorded records (the same tuple on every read until a record of that
-kind arrives), and `run.execution` returns the current `Execution`.
-A later record produces a new `Execution`, built when the run is next read,
-so reads and records stay cheap however large the run grows.
+`Execution` and semantic records, and records are immutable: every `record_*`
+method returns the record it recorded, `run.artifacts`, `run.evidence`, and
+`run.decisions` return the recorded records in order, and `run.execution`
+returns the current `Execution`. Reading a run is cheap and does not copy its
+records, however large the run grows.
 
-Every public operation takes exactly one request object, so a call never
-mixes a request with unrelated keyword arguments.
+Every input-bearing public operation accepts one typed request or configuration
+object. Lifecycle operations and property accessors do not require request
+objects. Framework-mandated callback and protocol signatures retain their
+required external contracts. The [inputs reference](../api/inputs.md#one-request-object-per-operation)
+lists the operations whose single input is not a request model.
 
 - **`start_run(StartRunRequest(context=..., continuation_of=...))`** records a
   `running` `Execution` and emits `execution.started`. Build the context from a
@@ -32,9 +33,8 @@ mixes a request with unrelated keyword arguments.
   because requests are deeply immutable, it cannot change afterwards; the
   runtime resolves the run from `current_run` (see `activate_run`) and takes the
   `ExecutionContext` from it; it generates the record's `id` and `timestamp`;
-  it builds the record from the request's JSON form and sanitizes it, so the
-  record shares no object with the request; and it records the result
-  through the shared path described below. Execution records
+  it builds a sanitized record that shares no object with the request; and it
+  records the result through the shared path described below. Execution records
   (nodes, state changes, tools, retrievals, checkpoints, human interactions)
   are added to the `Execution` and emitted as events, unless the
   [capture policy](../guide/concepts/policies.md#capture-policy) drops them. Semantic
@@ -150,13 +150,13 @@ Every provider call (store write, event emit, capture-policy check, exposure
 policy, attribution, explanation, plugin delivery) is one *operation*.
 
 - At most `max_concurrency` operations run at once across the runtime's threads
-  and event loops. Waiting operations are served first come, first served.
-- Each operation has one budget of `operation_timeout_seconds`. Waiting for a
-  slot and running the operation both count against it, so a saturated or slow
-  backend surfaces as a `TimeoutError` instead of a stalled graph.
+  and event loops. Operations over the limit wait their turn in arrival order.
+- Each operation has one budget of `operation_timeout_seconds`. Waiting its
+  turn and running both count against it, so a saturated or slow backend
+  surfaces as a `TimeoutError` instead of a stalled graph.
 - Cancel operations before stopping their event loops.
-- Event sequence numbers give concurrently recorded events a total order
-  within a run.
+- Events recorded in one run have a total order, even when they are recorded
+  concurrently.
 
 ## Failure handling
 
@@ -184,14 +184,14 @@ swallowed. The run is recorded as cancelled, and the cancellation propagates.
 ## Closing
 
 `await runtime.close()` flushes the observability provider and plugins, then closes
-the store, the observability provider, and the plugins. Shutdown rejects new
-runtime operations, direct plugin dispatch and flush, and plugin registrations,
-waits for admitted provider calls to finish, and shares one cleanup among
-concurrent callers, including callers on different event loops. A higher-level
-recording call that has not yet started its next provider call may fail once
-shutdown starts; coordinate graph
-completion before closing when complete records are required. Every cleanup step
-is attempted after ordinary failures; multiple failures are chained together in
+the store, the observability provider, and the plugins. Once shutdown starts,
+new runtime operations, direct plugin dispatch and flush, and plugin
+registrations are rejected; provider calls already admitted finish first.
+Concurrent `close()` callers, on any event loop, share one cleanup and its
+result. A higher-level recording call that has not yet started its next
+provider call may fail once shutdown starts; coordinate graph completion before
+closing when complete records are required. Every cleanup step is attempted
+after ordinary failures; multiple failures are chained together in
 `FAIL_CLOSED`/`STRICT`. Cancellation propagates after cleanup. Closing is
-idempotent. Blocking SDK calls already running in worker threads cannot be
-forcibly stopped by an asyncio timeout.
+idempotent. A blocking SDK call already in progress cannot be interrupted by a
+timeout.

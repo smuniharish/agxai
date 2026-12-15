@@ -5,13 +5,23 @@ evidence contributed to a decision. `HybridAttribution` is the default. See
 [Attribution](../guide/concepts/attribution.md) for a worked example.
 
 ```python
-from agxai import AttributionEngine, HybridAttribution, RuleBasedAttribution
+from agxai import (
+    AttributionEngine,
+    HybridAttribution,
+    HybridAttributionConfig,
+    RuleBasedAttribution,
+    RuleBasedAttributionConfig,
+)
 
 runtime.register(
     HybridAttribution(
-        rule_based=RuleBasedAttribution(rules={"customer_tenure_years": -0.3}),
-        rule_weight=0.7,
-        evidence_weight=0.3,
+        HybridAttributionConfig(
+            rule_based=RuleBasedAttribution(
+                RuleBasedAttributionConfig(rules={"customer_tenure_years": -0.3})
+            ),
+            rule_weight=0.7,
+            evidence_weight=0.3,
+        )
     )
 )
 ```

@@ -30,7 +30,19 @@ records are unaffected.
 | `ProvenanceStore.lineage(entity_id, context=..., max_depth=...)` | `lineage(LineageQuery(entity_id=..., context=..., max_depth=...))` |
 | `PluginManager(plugins=...)` | `PluginManager()` and `add(plugin)` |
 | `sanitize_value/sanitize_mapping/sanitize_model(value, redact_emails=..., redact_phone_numbers=..., patterns=...)` | `Redactor(redact_emails=..., redact_phone_numbers=..., patterns=...).value/mapping/model(value)`; the module functions apply the default redaction only |
-| Positional provider constructor arguments | Keyword-only: `RuleBasedAttribution(rules=...)`, `HybridAttribution(rule_based=..., evidence=...)`, `LLMExplanationEngine(model=...)`, `LangfuseObservability(client=...)`, `OpenTelemetryObservability(tracer=...)` |
+| Provider constructor arguments | One typed configuration object, optional where every setting has a default: `RuleBasedAttribution(RuleBasedAttributionConfig(rules=..., normalize=...))`, `HybridAttribution(HybridAttributionConfig(rule_based=..., evidence=..., rule_weight=..., evidence_weight=..., normalize=...))`, `LLMExplanationEngine(LLMExplanationEngineConfig(model=..., enabled=..., timeout=...))`, `LangfuseObservability(LangfuseObservabilityConfig(client=..., owns_client=..., deduplication_window=...))`, `OpenTelemetryObservability(OpenTelemetryObservabilityConfig(tracer=... \| tracer_provider=..., tracer_name=..., owns_provider=..., deduplication_window=...))` |
+| `ObservabilityAdapter.__init__(deduplication_window=...)` in a custom adapter | `super().__init__(config)` with an `ObservabilityAdapterConfig` or a subclass of it |
+| `PluginManager(_prepare=..., _admit=...)` | Removed. The runtime wires its own manager internally; `PluginManager()` takes no arguments |
+| `ProvenanceStoreContract.make_query(application_id, tenant_id, run_id, ...)` | `make_query(StoreFilter(...))`; override it with the same single parameter |
+| Caller metadata `xai_application_id` / `xai_tenant_id` chose the run's namespace | Rejected with `ValueError` unless it matches the configured IDs. Set `XAIConfig(identity_metadata=IdentityMetadataMode.TRUSTED)` only when the metadata comes from your own authenticated server-side code, or `IGNORE` to drop it. See [Tenant identity is not authentication](https://agxai.readthedocs.io/en/latest/security/#tenant-identity-is-not-authentication) |
+
+- Configuration objects validate their combinations when built:
+  `LLMExplanationEngineConfig(enabled=True)` requires a `model` and a positive
+  `timeout`; `HybridAttributionConfig` rejects weights that are negative or not
+  finite, or that are both zero; `LangfuseObservabilityConfig(owns_client=True)` requires a
+  `client`; `OpenTelemetryObservabilityConfig` rejects `tracer` together with
+  `tracer_provider` or `tracer_name`, and `owns_provider=True` without a
+  `tracer_provider`; `deduplication_window` must not be negative.
 
 - New request models `StartRunRequest`, `FinishRunRequest`, `RecordLookup`,
   and `LineageQuery`, and the `Redactor` class, are exported from `agxai`.
@@ -41,6 +53,14 @@ records are unaffected.
 
 ### Added
 
+- `XAIConfig.identity_metadata` (`IdentityMetadataMode`: `REJECT` by default,
+  `IGNORE`, or `TRUSTED`) decides what caller-supplied `xai_application_id`
+  and `xai_tenant_id` metadata may do. Configuration models
+  `RuleBasedAttributionConfig`, `HybridAttributionConfig`,
+  `LLMExplanationEngineConfig`, `LangfuseObservabilityConfig`, and
+  `OpenTelemetryObservabilityConfig` are exported from `agxai`;
+  `ObservabilityAdapterConfig` is exported from `agxai.observability` next to
+  `ObservabilityAdapter`.
 - `XAIRuntime.delete_run(DeleteRunRequest(context=...))` erases one finished
   run from the runtime's own handles, the provenance store, and every plugin or
   observability provider that declares `supports_run_deletion = True`. It
@@ -158,7 +178,40 @@ records are unaffected.
   tool names without payloads. The configuration page documents run-ID
   uniqueness and state change kinds; the multi-agent guide no longer suggests
   sharing a run ID between processes.
+- The security page has a "Tenant identity is not authentication" section, and
+  the configuration page derives the tenant from authenticated server-side
+  context instead of caller metadata, with the trusted internal case labelled
+  separately.
+- The plugin architecture page no longer claims that one `Registry` can be
+  shared between runtimes: each runtime owns its registry, and sharing a
+  provider instance means closing the runtimes together.
+- The single-request rule is stated precisely: every input-bearing public
+  operation takes one typed request or configuration object; lifecycle
+  operations, properties, and framework-mandated signatures are listed as
+  exceptions in the API reference.
+- The README's LangGraph claim lists the recorded entry points and names the
+  ones that are passed through unrecorded (`stream_events`,
+  `astream_events(version="v3")`, `astream_log`).
+- The README, the docs home page, the quickstart, and every example close the
+  runtime in a `finally` block; tests check that each offline example closes
+  every runtime it creates.
+- `CONTRIBUTING.md` lists the branch-protection settings and required status
+  checks for `master`.
 
+### Tooling
+
+- `scripts/check_site_links.py` checks root-relative links (against the
+  `site_url` base path), image `src` and `srcset`, script and stylesheet
+  references, CSS `url()` and `@import`, `name` anchors, and the relative
+  links of the repository's own Markdown files, with unit tests.
+- The release workflow runs the complete CI workflow before it builds, then
+  verifies the wheel alone, with each optional extra, and the source
+  distribution. It still publishes nothing.
+- The public API test checks constructors and every input-bearing method
+  against an explicit exception registry in which each entry names its
+  reason, whether an external contract mandates it, and a check that it is
+  still needed. The skill API reference test requires exact parameter
+  coverage.
 ### Dependencies
 
 - Raised minimum versions: `langgraph` 1.3.3, `langchain-core` 1.9.4,

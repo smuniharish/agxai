@@ -38,9 +38,11 @@ it subclasses, replacing the previous provider of each; `register` raises
 `TypeError` when it subclasses none.
 `runtime.registry.require(Capability)` returns the active provider.
 
-A runtime's registry is its own. To share providers between runtimes, for
-example one store for several tenants' runtimes, register the same provider
-instance in each, or pass one `Registry` to several runtimes.
+Each runtime creates and owns its registry; a `Registry` cannot be passed to
+or shared between runtimes. To share a backend, for example one store for
+several tenants' runtimes, register the same provider instance in each.
+`XAIRuntime.close()` closes every provider registered in that runtime, shared
+or not, so close the runtimes that share a provider together, at shutdown.
 
 ## Plugins
 

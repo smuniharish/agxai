@@ -19,11 +19,19 @@ pip install "agxai[llm-openai]"
 ```python
 from langchain_openai import ChatOpenAI
 
-from agxai import ExplanationEngine, LLMExplanationEngine, XAIConfig, XAIRuntime
+from agxai import (
+    ExplanationEngine,
+    LLMExplanationEngine,
+    LLMExplanationEngineConfig,
+    XAIConfig,
+    XAIRuntime,
+)
 
 model = ChatOpenAI(model="gpt-4o-mini", temperature=0)
 runtime = XAIRuntime(XAIConfig(llm_explanation_enabled=True, operation_timeout_seconds=60))
-runtime.register(LLMExplanationEngine(model=model, enabled=True, timeout=45))
+runtime.register(
+    LLMExplanationEngine(LLMExplanationEngineConfig(model=model, enabled=True, timeout=45))
+)
 ```
 
 Any LangChain chat model works, including OpenAI-compatible gateways via

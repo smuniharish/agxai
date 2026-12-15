@@ -45,15 +45,18 @@ def build_graph():
 
 async def run_with(mode: FailureMode) -> None:
     runtime = XAIRuntime(XAIConfig(failure_mode=mode, graph_id="failure-modes"))
-    runtime.register(UnavailableStore())
-    print(f"\n--- failure_mode={mode.value} ---")
     try:
-        result = await runtime.instrument(build_graph()).ainvoke({"value": 1})
-    except XAIInstrumentationError as error:
-        print(f"graph call raised {type(error).__name__}: {error}")
-    else:
-        print(f"graph call returned {result}")
-    print(f"runtime.errors holds {len(runtime.errors)} error(s); first: {runtime.errors[0]!r}")
+        runtime.register(UnavailableStore())
+        print(f"\n--- failure_mode={mode.value} ---")
+        try:
+            result = await runtime.instrument(build_graph()).ainvoke({"value": 1})
+        except XAIInstrumentationError as error:
+            print(f"graph call raised {type(error).__name__}: {error}")
+        else:
+            print(f"graph call returned {result}")
+        print(f"runtime.errors holds {len(runtime.errors)} error(s); first: {runtime.errors[0]!r}")
+    finally:
+        await runtime.close()
 
 
 async def main() -> None:

@@ -25,15 +25,23 @@ runtime.plugins.add(DecisionArchive())
 One `ObservabilityProvider` receives every event. Install the extra first.
 
 ```python
-from agxai import ObservabilityProvider, OpenTelemetryObservability
+from agxai import (
+    ObservabilityProvider,
+    OpenTelemetryObservability,
+    OpenTelemetryObservabilityConfig,
+)
 
-runtime.register(OpenTelemetryObservability(tracer_provider=provider, owns_provider=True))
+runtime.register(
+    OpenTelemetryObservability(
+        OpenTelemetryObservabilityConfig(tracer_provider=provider, owns_provider=True)
+    )
+)
 ```
 
 | Backend | Extra | Provider |
 | --- | --- | --- |
 | Langfuse | `agxai[langfuse]` | `LangfuseObservability()` |
-| OpenTelemetry | `agxai[otel]` | `OpenTelemetryObservability(tracer_provider=...)` |
+| OpenTelemetry | `agxai[otel]` | `OpenTelemetryObservability(OpenTelemetryObservabilityConfig(tracer_provider=...))` |
 
 Credentials come from each SDK's own environment variables. Call
 `await runtime.close()` at shutdown so batched data is sent.

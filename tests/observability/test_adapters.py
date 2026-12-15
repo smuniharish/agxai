@@ -12,8 +12,10 @@ from agxai import FinishRunRequest, StartRunRequest, XAIRuntime
 from agxai.core import ExecutionStartedEvent
 from agxai.observability import (
     LangfuseObservability,
+    LangfuseObservabilityConfig,
     ObservabilityAdapterError,
     OpenTelemetryObservability,
+    OpenTelemetryObservabilityConfig,
     langfuse_trace_context,
 )
 from agxai.observability import langfuse as langfuse_module
@@ -52,7 +54,7 @@ def test_langfuse_trace_context_joins_valid_traces_and_falls_back_to_the_run() -
 async def test_langfuse_adapter_sends_events_and_manages_only_owned_clients(
     monkeypatch, langfuse_sdk, langfuse_client
 ) -> None:
-    adapter = LangfuseObservability(client=langfuse_client)
+    adapter = LangfuseObservability(LangfuseObservabilityConfig(client=langfuse_client))
     item = ExecutionStartedEvent(context=context(trace_id="trace-8841"), sequence=0)
 
     await adapter.emit(item)
@@ -81,7 +83,9 @@ async def test_langfuse_adapter_sends_events_and_manages_only_owned_clients(
     await shared.close()
     assert (owned_client.flush.call_count, owned_client.shutdown.call_count) == (1, 0)
 
-    owned = LangfuseObservability(client=owned_client, owns_client=True)
+    owned = LangfuseObservability(
+        LangfuseObservabilityConfig(client=owned_client, owns_client=True)
+    )
     await owned.close()
     assert (owned_client.flush.call_count, owned_client.shutdown.call_count) == (1, 1)
 
@@ -97,7 +101,7 @@ async def test_langfuse_adapter_with_the_real_sdk_exports_one_trace_per_run() ->
         span_exporter=exporter,
     )
     runtime = XAIRuntime()
-    runtime.register(LangfuseObservability(client=client))
+    runtime.register(LangfuseObservability(LangfuseObservabilityConfig(client=client)))
     run = await runtime.start_run(
         StartRunRequest(context=runtime.context_from_config({"metadata": {"trace_id": "not-hex"}}))
     )
@@ -127,7 +131,7 @@ def otel():
 
 async def test_otel_spans_carry_correlation_payload_and_event_time(otel) -> None:
     provider, exporter = otel
-    adapter = OpenTelemetryObservability(tracer_provider=provider)
+    adapter = OpenTelemetryObservability(OpenTelemetryObservabilityConfig(tracer_provider=provider))
     item = ExecutionStartedEvent(
         context=context(trace_id="trace"),
         sequence=0,
@@ -150,10 +154,14 @@ async def test_otel_flushes_any_provider_and_shuts_down_only_owned_ones(otel) ->
     provider.force_flush = lambda *a, **k: calls.append("flush") or True
     provider.shutdown = lambda *a, **k: calls.append("shutdown")
 
-    borrowed = OpenTelemetryObservability(tracer_provider=provider)
+    borrowed = OpenTelemetryObservability(
+        OpenTelemetryObservabilityConfig(tracer_provider=provider)
+    )
     await borrowed.flush()
     await borrowed.close()
-    owned = OpenTelemetryObservability(tracer_provider=provider, owns_provider=True)
+    owned = OpenTelemetryObservability(
+        OpenTelemetryObservabilityConfig(tracer_provider=provider, owns_provider=True)
+    )
     await owned.close()
 
     assert calls == ["flush", "shutdown"]
@@ -162,7 +170,7 @@ async def test_otel_flushes_any_provider_and_shuts_down_only_owned_ones(otel) ->
 async def test_otel_reports_a_failed_force_flush(otel) -> None:
     provider, _ = otel
     provider.force_flush = lambda *a, **k: False
-    adapter = OpenTelemetryObservability(tracer_provider=provider)
+    adapter = OpenTelemetryObservability(OpenTelemetryObservabilityConfig(tracer_provider=provider))
 
     with pytest.raises(ObservabilityAdapterError, match="failed to flush") as raised:
         await adapter.flush()
@@ -177,10 +185,47 @@ async def test_otel_defaults_and_validation(otel) -> None:
     await global_tracer.flush()
     await global_tracer.close()
 
-    explicit = OpenTelemetryObservability(tracer=provider.get_tracer("custom"))
+    explicit = OpenTelemetryObservability(
+        OpenTelemetryObservabilityConfig(tracer=provider.get_tracer("custom"))
+    )
     assert explicit.tracer_provider is None
     with pytest.raises(ValueError, match="owns_provider requires a tracer_provider"):
-        OpenTelemetryObservability(owns_provider=True)
+        OpenTelemetryObservability(OpenTelemetryObservabilityConfig(owns_provider=True))
+
+
+async def test_otel_config_rejects_conflicting_and_invalid_combinations(otel) -> None:
+    provider, _ = otel
+    tracer = provider.get_tracer("custom")
+    cases: list[tuple[dict[str, Any], type[Exception], str]] = [
+        ({"tracer": tracer, "tracer_provider": provider}, ValueError, "not both"),
+        ({"tracer": tracer, "tracer_name": "x"}, ValueError, "tracer_name applies"),
+        ({"tracer_name": ""}, ValueError, "non-empty"),
+        ({"owns_provider": 1, "tracer_provider": provider}, TypeError, "owns_provider"),
+        ({"deduplication_window": -1}, ValueError, "deduplication_window"),
+        ({"deduplication_window": True}, ValueError, "deduplication_window"),
+    ]
+    for kwargs, error, message in cases:
+        with pytest.raises(error, match=message):
+            OpenTelemetryObservabilityConfig(**kwargs)
+    config = OpenTelemetryObservabilityConfig(tracer_provider=provider, deduplication_window=0)
+    with pytest.raises(AttributeError):
+        config.owns_provider = True  # type: ignore[misc]
+    named = OpenTelemetryObservability(
+        OpenTelemetryObservabilityConfig(tracer_provider=provider, tracer_name="custom")
+    )
+    assert named.tracer_provider is provider
+
+
+async def test_langfuse_config_never_owns_the_shared_client(langfuse_client) -> None:
+    with pytest.raises(ValueError, match="owns_client requires an injected client"):
+        LangfuseObservabilityConfig(owns_client=True)
+    with pytest.raises(TypeError, match="owns_client"):
+        LangfuseObservabilityConfig(
+            client=langfuse_client,
+            owns_client="yes",  # pyrefly: ignore[bad-argument-type]
+        )
+    with pytest.raises(ValueError, match="deduplication_window"):
+        LangfuseObservabilityConfig(deduplication_window=-1)
 
 
 @given(trace_id=st.none() | st.text(max_size=40) | st.uuids().map(lambda value: value.hex))

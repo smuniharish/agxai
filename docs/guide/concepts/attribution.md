@@ -92,18 +92,28 @@ factors that argue against the selected action, and change the balance between
 factors and evidence:
 
 ```python
-from agxai import AttributionEngine, HybridAttribution, RuleBasedAttribution
+from agxai import (
+    AttributionEngine,
+    HybridAttribution,
+    HybridAttributionConfig,
+    RuleBasedAttribution,
+    RuleBasedAttributionConfig,
+)
 
 runtime.register(
     HybridAttribution(
-        rule_based=RuleBasedAttribution(
-            rules={
-                "fraud_risk_score": lambda factor, context: float(factor.value),
-                "customer_tenure_years": -0.3,
-            }
-        ),
-        rule_weight=0.7,
-        evidence_weight=0.3,
+        HybridAttributionConfig(
+            rule_based=RuleBasedAttribution(
+                RuleBasedAttributionConfig(
+                    rules={
+                        "fraud_risk_score": lambda factor, context: float(factor.value),
+                        "customer_tenure_years": -0.3,
+                    }
+                )
+            ),
+            rule_weight=0.7,
+            evidence_weight=0.3,
+        )
     )
 )
 ```

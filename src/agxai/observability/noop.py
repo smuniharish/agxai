@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar
 
-from .base import ObservabilityAdapter
+from .base import ObservabilityAdapter, ObservabilityAdapterConfig
 
 if TYPE_CHECKING:
     from ..core.models import CanonicalEvent, ExecutionContext
@@ -17,7 +17,7 @@ class NoOpObservability(ObservabilityAdapter):
     supports_run_deletion: ClassVar[bool] = True
 
     def __init__(self) -> None:
-        super().__init__(deduplication_window=0)
+        super().__init__(ObservabilityAdapterConfig(deduplication_window=0))
 
     async def _emit(self, event: CanonicalEvent) -> None:
         del event

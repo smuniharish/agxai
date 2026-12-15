@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib
 import os
 import runpy
@@ -82,6 +83,59 @@ def test_offline_examples_run(
 
     for text in expected:
         assert text in output
+
+
+@pytest.mark.parametrize("name", OFFLINE, ids=list(OFFLINE))
+def test_offline_examples_close_every_runtime_they_create(
+    name: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agxai import XAIRuntime
+
+    created: list[int] = []
+    closed: list[int] = []
+    init, close = XAIRuntime.__init__, XAIRuntime.close
+
+    def tracking_init(self: XAIRuntime, *args: Any, **kwargs: Any) -> None:
+        init(self, *args, **kwargs)
+        created.append(id(self))
+
+    async def tracking_close(self: XAIRuntime) -> None:
+        closed.append(id(self))
+        await close(self)
+
+    monkeypatch.setattr(XAIRuntime, "__init__", tracking_init)
+    monkeypatch.setattr(XAIRuntime, "close", tracking_close)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    run_example(name, capsys, monkeypatch)
+
+    assert created
+    assert sorted(closed) == sorted(created)
+
+
+def test_every_example_closes_its_runtime_in_a_finally_block() -> None:
+    """Examples that need live services cannot run offline; their cleanup is checked in source."""
+    for path in sorted(EXAMPLES.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        if not any(
+            isinstance(node, ast.Call) and getattr(node.func, "id", None) == "XAIRuntime"
+            for node in ast.walk(tree)
+        ):
+            continue
+        closes_in_finally = any(
+            isinstance(node, ast.Try)
+            and any(
+                isinstance(call, ast.Await)
+                and isinstance(call.value, ast.Call)
+                and isinstance(call.value.func, ast.Attribute)
+                and call.value.func.attr == "close"
+                and getattr(call.value.func.value, "id", None) == "runtime"
+                for statement in node.finalbody
+                for call in ast.walk(statement)
+            )
+            for node in ast.walk(tree)
+        )
+        assert closes_in_finally, f"{path.name} does not await runtime.close() in a finally block"
 
 
 def test_every_example_is_covered() -> None:

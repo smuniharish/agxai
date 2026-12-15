@@ -9,6 +9,7 @@ from langgraph.graph import END, START, StateGraph
 from agxai import (
     Execution,
     ExecutionStatus,
+    IdentityMetadataMode,
     XAIConfig,
     XAIInstrumentationError,
     XAIRuntime,
@@ -47,6 +48,40 @@ def recording_node(runtime: XAIRuntime):
 
 def statuses(records: list[Execution]) -> list[ExecutionStatus]:
     return sorted(item.status for item in records)
+
+
+async def test_a_forwarded_caller_config_cannot_choose_another_tenant() -> None:
+    runtime = make_runtime()
+    ran: list[State] = []
+
+    def node(state: State) -> State:
+        ran.append(state)
+        return increment(state)
+
+    graph = runtime.instrument(linear_graph(("inc", node)))
+    untrusted: RunnableConfig = {"metadata": {"xai_tenant_id": "victim"}}
+
+    with pytest.raises(ValueError, match="xai_tenant_id"):
+        await asyncio.to_thread(graph.invoke, {"count": 1}, untrusted)
+    with pytest.raises(ValueError, match="xai_tenant_id"):
+        await graph.ainvoke({"count": 1}, untrusted)
+
+    assert ran == []
+    assert await executions(runtime) == []
+
+
+async def test_ignored_caller_identity_records_under_the_configured_tenant() -> None:
+    runtime = XAIRuntime(
+        XAIConfig(
+            application_id="app", tenant_id="tenant", identity_metadata=IdentityMetadataMode.IGNORE
+        )
+    )
+    graph = runtime.instrument(linear_graph(("inc", increment)))
+
+    await graph.ainvoke({"count": 1}, {"metadata": {"xai_tenant_id": "victim"}})
+
+    (record,) = await executions(runtime)
+    assert (record.context.application_id, record.context.tenant_id) == ("app", "tenant")
 
 
 def test_invoke_records_a_completed_run() -> None:

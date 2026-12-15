@@ -1,8 +1,11 @@
 # Request models
 
-Each `XAIRuntime` operation takes exactly one request model. Recording methods
-record into `runtime.current_run`; outside an instrumented call, make a run
-current with `with runtime.activate_run(run):`.
+Every input-bearing public operation accepts one typed request or configuration
+object. Lifecycle operations and property accessors do not require request
+objects. Framework-mandated callback and protocol signatures retain their
+required external contracts. Recording methods record into
+`runtime.current_run`; outside an instrumented call, make a run current with
+`with runtime.activate_run(run):`.
 
 ```python
 from agxai import DecisionInput, DecisionType
@@ -61,15 +64,39 @@ are described in [Canonical model](../architecture/canonical-model.md).
 
 ## Runs and recorded records
 
-Recorded records are deeply immutable too, so the run shares them rather
-than copying them. `record_*` methods return the record they recorded, and
-`Run.artifacts`, `Run.evidence`, and `Run.decisions` return tuples of those
-same records, cached until a record of that kind arrives; `Run.execution` returns the run's current `Execution`. Nothing a
+Recorded records are deeply immutable too. `record_*` methods return the record
+they recorded, `Run.artifacts`, `Run.evidence`, and `Run.decisions` return
+those same records in order, and `Run.execution` returns the run's current
+`Execution`. Nothing a
 caller or plugin receives can change the run, its stored `Execution`, or a
 later explanation: only the runtime changes a run, and a later record produces
 a new `Execution` rather than changing one already returned. `explain_decision` explains the decision as it
 was recorded in its run, and raises `ValueError` if no live run of the runtime
 recorded a decision with that ID.
+
+## One request object per operation
+
+Most operations take a request model from this page. These take another single
+input, because the input already is the logical request or the contract
+belongs to a framework:
+
+| Operation | Single input | Why |
+| --- | --- | --- |
+| `XAIRuntime(config)` | `XAIConfig` | The runtime's configuration. |
+| `record_artifact(artifact)` | `AttributionResult`, `Explanation`, or `PolicyDecision` | The canonical model is already complete; see below. |
+| `register(provider)` | A provider instance | The provider is the input; it is registered for every capability it subclasses. |
+| `context_from_config(config)` | A `RunnableConfig`-shaped mapping | The mapping is the integration contract shared with LangChain. |
+| `instrument(target)`, `FrameworkInstrumentor.instrument(target)` | The graph or framework object | The object to wrap is the input. |
+| `run_sync(coroutine)` | A coroutine | Runs the given coroutine from synchronous code. |
+| `Registry.register/get/require/remove`, `PluginManager.add` | A capability class or provider | The class or provider is the key. |
+| `sanitize_value(value)`, `sanitize_mapping(mapping)` | The value to sanitize | The value is the input. |
+| `ProvenanceStoreContract.run_scenario(scenario)` | A scenario coroutine | Runs one contract scenario against the store under test. |
+| Provider and engine constructors | One `...Config` object, optional | For example `HybridAttribution(HybridAttributionConfig(...))`. |
+| `InstrumentedGraph` methods | LangChain `Runnable` signatures | Framework-mandated; create the wrapper with `XAIRuntime.instrument`. |
+
+`flush()`, `close()`, and properties such as `current_run` take no input.
+`tests/unit/test_public_api.py` enforces this rule over every exported
+operation and lists each exception with its reason.
 
 ## Canonical models as input
 

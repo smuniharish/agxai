@@ -8,8 +8,15 @@ permissions:
   contents: read
 
 jobs:
+  ci:
+    name: CI
+    # The same lint, type-check, test matrix, lowest-dependency, PostgreSQL,
+    # package, and documentation jobs that guard every pull request.
+    uses: ./.github/workflows/ci.yml
+
   build:
-    name: Build distributions
+    name: Build and verify distributions
+    needs: ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,6 +36,28 @@ jobs:
           fi
       - run: uv build
       - run: uvx twine check --strict dist/*
+      - name: Verify the core wheel without a framework
+        run: |
+          uv venv --no-project "$RUNNER_TEMP/wheel"
+          uv pip install --python "$RUNNER_TEMP/wheel" dist/*.whl
+          "$RUNNER_TEMP/wheel/bin/python" -c "import importlib.util; import agxai; assert importlib.util.find_spec('langgraph') is None; assert importlib.util.find_spec('langchain_core') is None; assert agxai.XAIRuntime()"
+          "$RUNNER_TEMP/wheel/bin/python" examples/custom_framework.py
+      - name: Verify the source distribution builds the same package
+        run: |
+          uv venv --no-project "$RUNNER_TEMP/sdist"
+          uv pip install --python "$RUNNER_TEMP/sdist" dist/*.tar.gz
+          "$RUNNER_TEMP/sdist/bin/python" -c "import importlib.metadata as m, agxai; assert m.version('agxai') == '$(uv version --short)'"
+          "$RUNNER_TEMP/sdist/bin/python" examples/custom_framework.py
+      - name: Verify each optional extra of the wheel
+        run: |
+          wheel="dist/agxai-$(uv version --short)-py3-none-any.whl"
+          for extra in langgraph otel langfuse; do
+            uv venv --no-project "$RUNNER_TEMP/$extra"
+            uv pip install --python "$RUNNER_TEMP/$extra" "$wheel[$extra]"
+          done
+          "$RUNNER_TEMP/langgraph/bin/python" agxai-skills/skills/agxai/scripts/verify_setup.py --langgraph
+          "$RUNNER_TEMP/otel/bin/python" -c "from agxai.observability import OpenTelemetryObservability, OpenTelemetryObservabilityConfig; OpenTelemetryObservability(OpenTelemetryObservabilityConfig())"
+          "$RUNNER_TEMP/langfuse/bin/python" -c "from agxai.observability import LangfuseObservability, LangfuseObservabilityConfig; assert LangfuseObservabilityConfig().owns_client is False"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: distributions

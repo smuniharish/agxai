@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import threading
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -9,7 +10,7 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 from agxai import Execution, LineageQuery, ProvenanceLink, RecordLookup
-from agxai.core import ExecutionStartedEvent
+from agxai.core import ExecutionStartedEvent, StoreQuery
 from agxai.storage import InMemoryProvenanceStore, StoreFilter
 from agxai.storage import memory as memory_module
 from agxai.testing import ProvenanceStoreContract
@@ -154,6 +155,28 @@ class _StoreThatNeverDeletes(InMemoryProvenanceStore):
 class _NeverDeletesContract(ProvenanceStoreContract):
     async def make_store(self) -> InMemoryProvenanceStore:
         return _StoreThatNeverDeletes()
+
+
+@dataclasses.dataclass(frozen=True)
+class _WrappedQuery(StoreQuery):
+    inner: StoreFilter
+
+
+class _StoreWithOwnQuery(InMemoryProvenanceStore):
+    def query(self, query):
+        if not isinstance(query, _WrappedQuery):
+            raise TypeError("expected the store's own query type")
+        return super().query(query.inner)
+
+
+class TestStoreWithOwnQueryContract(ProvenanceStoreContract):
+    """A store with its own `StoreQuery` type translates the contract's one `StoreFilter`."""
+
+    async def make_store(self) -> InMemoryProvenanceStore:
+        return _StoreWithOwnQuery()
+
+    def make_query(self, query: StoreFilter) -> StoreQuery:
+        return _WrappedQuery(query)
 
 
 def test_the_contract_reports_which_promise_a_broken_store_breaks() -> None:

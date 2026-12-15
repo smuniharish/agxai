@@ -59,7 +59,8 @@ class InstrumentedAgent:
             return self._agent.run(task)
 
     def _request(self, config: Mapping[str, Any] | None) -> StartRunRequest:
-        # Identity comes from XAIConfig; ``config`` may override it per call.
+        # Application and tenant come from XAIConfig; ``config`` sets graph, run, and trace
+        # IDs per call, and XAIConfig.identity_metadata guards the namespace.
         return StartRunRequest(context=self._instrumentor.runtime.context_from_config(config))
 
     def __getattr__(self, name: str) -> Any:

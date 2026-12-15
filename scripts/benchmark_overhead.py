@@ -40,8 +40,10 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from agxai import (
     LangfuseObservability,
+    LangfuseObservabilityConfig,
     NoOpObservability,
     OpenTelemetryObservability,
+    OpenTelemetryObservabilityConfig,
     XAIRuntime,
 )
 from agxai.core import ExecutionContext, ExecutionStartedEvent
@@ -81,7 +83,9 @@ def _graph() -> Any:
 def _otel() -> tuple[OpenTelemetryObservability, Callable[[], None]]:
     provider = TracerProvider()
     provider.add_span_processor(BatchSpanProcessor(InMemorySpanExporter()))
-    adapter = OpenTelemetryObservability(tracer_provider=provider, owns_provider=True)
+    adapter = OpenTelemetryObservability(
+        OpenTelemetryObservabilityConfig(tracer_provider=provider, owns_provider=True)
+    )
     return adapter, provider.shutdown
 
 
@@ -93,7 +97,7 @@ def _langfuse() -> tuple[LangfuseObservability, Callable[[], None]]:
         span_exporter=InMemorySpanExporter(),
         tracer_provider=TracerProvider(),
     )
-    return LangfuseObservability(client=client), client.shutdown
+    return LangfuseObservability(LangfuseObservabilityConfig(client=client)), client.shutdown
 
 
 def _providers() -> dict[str, Callable[[], tuple[Any, Callable[[], None]]]]:

@@ -71,6 +71,11 @@ uv run zensical build --strict
 uv run python scripts/check_site_links.py
 ```
 
+The second command checks every local link, anchor, image, `srcset`, script,
+stylesheet, and CSS `url()` of the built site, resolving root-relative paths
+against the `site_url` base path, plus the relative links of the repository's
+own Markdown files.
+
 Diagrams are Mermaid sources under [`diagrams/`](diagrams), rendered to PNG
 with Mermaid CLI 12.2.0. Install it globally; it needs Node.js 22.13 or later.
 `--allow-scripts=puppeteer` lets Puppeteer download the headless browser the
@@ -125,10 +130,36 @@ manual maintainer action; GitHub Actions never uploads distributions to PyPI.
 6. Create the GitHub release manually with a `v`-prefixed tag such as
    `v1.0.0`; attach the inspected distributions if desired.
 
-The [release workflow](.github/workflows/release.yml) only checks the tag,
-builds the distributions, and uploads them as a GitHub Actions artifact. It
-has no PyPI publishing job, publishing credentials, or Trusted Publishing
-permissions.
+The [release workflow](.github/workflows/release.yml) first runs the complete
+[CI workflow](.github/workflows/ci.yml) (lint, type check, the test matrix,
+the lowest-dependency run, the PostgreSQL example, the package smoke test, and
+the documentation build). Only when every job passes does it check the tag,
+build the wheel and source distribution, run `twine check`, install the wheel
+alone and with each of the `langgraph`, `otel`, and `langfuse` extras, install
+the source distribution, and upload the distributions as a GitHub Actions
+artifact. It has no PyPI publishing job, publishing credentials, or Trusted
+Publishing permissions.
+
+## Branch protection
+
+`master` should accept changes only through pull requests that pass CI.
+Configure a branch ruleset (Settings → Rules → Rulesets) targeting `master`
+with:
+
+- **Restrict deletions** and **Block force pushes**.
+- **Require a pull request before merging**, with at least one approval,
+  dismissal of stale approvals on new commits, and resolution of all review
+  conversations.
+- **Require status checks to pass**, with **Require branches to be up to date
+  before merging**, and these checks from the CI workflow:
+  `Lint and type check`, `Test on Python 3.12`, `Test on Python 3.13`,
+  `Test on Python 3.14`, `Test on Python 3.15`,
+  `Test with the lowest supported dependencies`, `PostgreSQL store example`,
+  `Build and smoke-test the package`, and `Documentation`.
+- No bypass list, so administrators follow the same path.
+
+When a CI job is renamed or added, update the required checks in the same
+pull request.
 
 ## Security reports
 

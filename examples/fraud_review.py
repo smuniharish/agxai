@@ -141,44 +141,47 @@ def build_graph():
 
 
 async def main() -> None:
-    runtime.register(CustomerSafePolicy())
-    graph = runtime.instrument(build_graph())
+    try:
+        runtime.register(CustomerSafePolicy())
+        graph = runtime.instrument(build_graph())
 
-    with runtime.collect_runs() as runs:
-        result = await graph.ainvoke({"transaction_id": "txn-8841"})
-    (run,) = runs
-    execution = run.execution
+        with runtime.collect_runs() as runs:
+            result = await graph.ainvoke({"transaction_id": "txn-8841"})
+        (run,) = runs
+        execution = run.execution
 
-    print(f"Route: {result['route']}  (run {run.run_id}, status {execution.status})")
-    show(
-        "Captured execution",
-        {
-            "nodes": [f"{node.node_id}: {node.status}" for node in execution.nodes],
-            "state_changes": [
-                f"{item.node_id}: "
-                + ", ".join(f"{c.path} {c.before!r} -> {c.after!r}" for c in item.changes)
-                for item in execution.state_transitions
-            ],
-            "evidence": [item.summary for item in run.evidence],
-        },
-    )
-
-    (decision,) = run.decisions
-    hidden = {"id", "timestamp", "context"}
-    for audience in (Audience.AUDITOR, Audience.END_USER):
-        explanation = await runtime.explain_decision(
-            ExplanationRequest(decision_id=decision.id, audience=audience)
+        print(f"Route: {result['route']}  (run {run.run_id}, status {execution.status})")
+        show(
+            "Captured execution",
+            {
+                "nodes": [f"{node.node_id}: {node.status}" for node in execution.nodes],
+                "state_changes": [
+                    f"{item.node_id}: "
+                    + ", ".join(f"{c.path} {c.before!r} -> {c.after!r}" for c in item.changes)
+                    for item in execution.state_transitions
+                ],
+                "evidence": [item.summary for item in run.evidence],
+            },
         )
-        show(f"Explanation for {audience}", explanation.model_dump(mode="json", exclude=hidden))
 
-    store = runtime.registry.require(ProvenanceStore)
-    lineage = await store.lineage(
-        LineageQuery(entity_id=str(run.evidence[0].id), context=execution.context)
-    )
-    show(
-        "Provenance of the fraud score",
-        [f"{link.target_id} {link.relation} {link.source_id}" for link in lineage],
-    )
+        (decision,) = run.decisions
+        hidden = {"id", "timestamp", "context"}
+        for audience in (Audience.AUDITOR, Audience.END_USER):
+            explanation = await runtime.explain_decision(
+                ExplanationRequest(decision_id=decision.id, audience=audience)
+            )
+            show(f"Explanation for {audience}", explanation.model_dump(mode="json", exclude=hidden))
+
+        store = runtime.registry.require(ProvenanceStore)
+        lineage = await store.lineage(
+            LineageQuery(entity_id=str(run.evidence[0].id), context=execution.context)
+        )
+        show(
+            "Provenance of the fraud score",
+            [f"{link.target_id} {link.relation} {link.source_id}" for link in lineage],
+        )
+    finally:
+        await runtime.close()
 
 
 if __name__ == "__main__":

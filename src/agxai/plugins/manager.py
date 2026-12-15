@@ -41,21 +41,32 @@ class PluginManager:
     `ExceptionGroup`) so the runtime can apply its failure mode once.
     """
 
-    def __init__(
-        self,
-        *,
-        _prepare: Callable[[SemanticArtifact], SemanticArtifact] | None = None,
-        _admit: Callable[[], None] | None = None,
-    ) -> None:
+    def __init__(self) -> None:
         self._registrations: list[PluginRegistration] = []
         self._lock = threading.Lock()
-        self._prepare = _prepare
-        self._admit = _admit
+        self._prepare: Callable[[SemanticArtifact], SemanticArtifact] | None = None
+        self._admit: Callable[[], None] | None = None
         self._sealed = False
         self._closed = False
         self._active = 0
         self._drained: Future[None] | None = None
         self._close_result: Future[None] | None = None
+
+    @classmethod
+    def _bound(
+        cls,
+        prepare: Callable[[SemanticArtifact], SemanticArtifact],
+        admit: Callable[[], None],
+    ) -> PluginManager:
+        """Build a manager wired to its runtime's preparation and admission (internal).
+
+        Not part of the public API: the hooks run before AGXAI's own
+        sanitization and must come from the owning `XAIRuntime`.
+        """
+        manager = cls()
+        manager._prepare = prepare
+        manager._admit = admit
+        return manager
 
     @property
     def plugins(self) -> tuple[XAIPlugin, ...]:

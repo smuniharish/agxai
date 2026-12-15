@@ -36,7 +36,7 @@ from agxai.core import (
     PolicyAction,
     PolicyDecision,
 )
-from agxai.explanation import LLMExplanationEngine
+from agxai.explanation import LLMExplanationEngine, LLMExplanationEngineConfig
 
 
 class Case(TypedDict):
@@ -177,7 +177,9 @@ async def evaluate(
     if not os.getenv("OPENAI_API_KEY"):
         raise SystemExit("Set OPENAI_API_KEY in the process environment.")
     model = ChatOpenAI(model=model_name, base_url=base_url, temperature=0)
-    engine = LLMExplanationEngine(model=model, enabled=True, timeout=timeout_seconds)
+    engine = LLMExplanationEngine(
+        LLMExplanationEngineConfig(model=model, enabled=True, timeout=timeout_seconds)
+    )
     cases: list[Case] = []
     latencies: list[float] = []
     for scenario in SCENARIOS:

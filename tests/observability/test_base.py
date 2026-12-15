@@ -14,6 +14,7 @@ from agxai.observability import (
     AdapterClosedError,
     NoOpObservability,
     ObservabilityAdapter,
+    ObservabilityAdapterConfig,
     ObservabilityAdapterError,
     OptionalDependencyError,
     correlation_fields,
@@ -28,8 +29,14 @@ def event(**overrides) -> ExecutionStartedEvent:
 
 
 class Collecting(ObservabilityAdapter):
-    def __init__(self, *, fail_times: int = 0, error: Exception | None = None, **kwargs) -> None:
-        super().__init__(**kwargs)
+    def __init__(
+        self,
+        config: ObservabilityAdapterConfig | None = None,
+        *,
+        fail_times: int = 0,
+        error: Exception | None = None,
+    ) -> None:
+        super().__init__(config)
         self.sent: list[object] = []
         self.fail_times = fail_times
         self.error = error or ConnectionError("down")
@@ -42,7 +49,7 @@ class Collecting(ObservabilityAdapter):
 
 
 async def test_duplicates_within_the_window_are_dropped() -> None:
-    adapter = Collecting(deduplication_window=2)
+    adapter = Collecting(ObservabilityAdapterConfig(deduplication_window=2))
     first, second, third = event(), event(), event()
 
     for item in (first, first, second, third, first):
@@ -74,7 +81,7 @@ async def test_inflight_event_remains_claimed_when_dedupe_window_evicts_other_ev
 
     class Blocking(Collecting):
         def __init__(self) -> None:
-            super().__init__(deduplication_window=1)
+            super().__init__(ObservabilityAdapterConfig(deduplication_window=1))
             self.started = asyncio.Event()
             self.release = asyncio.Event()
             self.count = 0
@@ -310,7 +317,7 @@ async def test_cancelled_close_waiter_does_not_leave_unhandled_failure(monkeypat
 
 
 async def test_window_zero_disables_deduplication() -> None:
-    adapter = Collecting(deduplication_window=0)
+    adapter = Collecting(ObservabilityAdapterConfig(deduplication_window=0))
     item = event()
 
     await adapter.emit(item)
@@ -318,7 +325,7 @@ async def test_window_zero_disables_deduplication() -> None:
 
     assert adapter.sent == [item.id, item.id]
     with pytest.raises(ValueError, match="deduplication_window"):
-        Collecting(deduplication_window=-1)
+        Collecting(ObservabilityAdapterConfig(deduplication_window=-1))
 
 
 async def test_failed_emits_are_wrapped_and_can_be_retried() -> None:
@@ -606,7 +613,7 @@ def test_correlation_fields_are_strings_naming_only_present_identifiers(
 
 
 async def test_failed_emit_without_deduplication_is_wrapped_and_retryable() -> None:
-    adapter = Collecting(deduplication_window=0, fail_times=1)
+    adapter = Collecting(ObservabilityAdapterConfig(deduplication_window=0), fail_times=1)
     item = event()
 
     with pytest.raises(ObservabilityAdapterError) as raised:

@@ -7,9 +7,15 @@ belongs to an extra: `otel` or `langfuse`. See
 guarantees they share.
 
 ```python
-from agxai import ObservabilityProvider, OpenTelemetryObservability
+from agxai import (
+    ObservabilityProvider,
+    OpenTelemetryObservability,
+    OpenTelemetryObservabilityConfig,
+)
 
-runtime.register(OpenTelemetryObservability(tracer_provider=provider))
+runtime.register(
+    OpenTelemetryObservability(OpenTelemetryObservabilityConfig(tracer_provider=provider))
+)
 ```
 
 ## Adapters

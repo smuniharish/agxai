@@ -56,8 +56,11 @@ OpenTelemetry backend and joined to your traces by run and trace ID.
 ## Highlights
 
 - **Drop-in LangGraph and LangChain capture.** `runtime.instrument(graph)`
-  records `invoke`, `stream`, `batch`, `astream_events` and the other Runnable
-  entry points, sync and async, with inputs, outputs and exceptions unchanged.
+  records `invoke`, `stream`, `batch`, `batch_as_completed`, `transform` and
+  `astream_events` (v1 and v2), sync and async, with inputs, outputs and
+  exceptions unchanged. LangGraph's experimental v3 streaming (`stream_events`,
+  `astream_events(version="v3")`) and the deprecated `astream_log` are not
+  recorded; see [Supported calls](docs/integrations/langgraph.md#supported-calls).
   It works with `StateGraph`, the functional API, `create_agent`, `deepagents`,
   subgraphs and MCP tools.
 - **Human-in-the-loop aware.** Interrupts and resumes are recorded with the
@@ -167,14 +170,17 @@ graph = runtime.instrument(StateGraph(Payment).add_node(review).add_edge(START, 
 
 
 async def main() -> None:
-    with runtime.collect_runs() as runs:
-        await graph.ainvoke({"amount": 9200.0})
-    (run,) = runs
-    for audience in (Audience.AUDITOR, Audience.END_USER):
-        explanation = await runtime.explain_decision(
-            ExplanationRequest(decision_id=run.decisions[0].id, audience=audience)
-        )
-        print(f"[{audience}]", *explanation.reasons, *explanation.disclosure, sep="\n  ")
+    try:
+        with runtime.collect_runs() as runs:
+            await graph.ainvoke({"amount": 9200.0})
+        (run,) = runs
+        for audience in (Audience.AUDITOR, Audience.END_USER):
+            explanation = await runtime.explain_decision(
+                ExplanationRequest(decision_id=run.decisions[0].id, audience=audience)
+            )
+            print(f"[{audience}]", *explanation.reasons, *explanation.disclosure, sep="\n  ")
+    finally:
+        await runtime.close()
 
 
 asyncio.run(main())

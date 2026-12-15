@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import inspect
 import json
 import re
 import subprocess
 import sys
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -63,52 +65,201 @@ def pytest_run(target: Path, tmp_path: Path) -> subprocess.CompletedProcess[str]
 SIGNATURE = re.compile(r"`(?:async )?([A-Z]\w*|[a-z_]+)\(([^`()]*)\)")
 
 
-def _documented_parameters(text: str) -> tuple[list[str], list[str], list[str]]:
-    """Split ``a, b=1, *, c=None`` into positional, keyword-passed, and keyword-only names."""
-    positional: list[str] = []
-    passed: list[str] = []
-    keyword: list[str] = []
+@dataclasses.dataclass(frozen=True)
+class Parameter:
+    """One parameter of a public contract, normalized for comparison."""
+
+    name: str
+    keyword_only: bool
+    optional: bool
+    default: object = None
+
+
+_NO_LITERAL = object()
+
+
+def _documented_parameters(text: str) -> list[Parameter]:
+    """Parse ``a, b=1, *, c=None`` into normalized parameters."""
+    parameters: list[Parameter] = []
     after_star = False
     for item in filter(None, (part.strip() for part in text.split(","))):
-        name = re.split(r"[:=]", item)[0].strip()
         if item == "*":
             after_star = True
-        elif after_star:
-            keyword.append(name)
-        elif "=" in item:
-            passed.append(name)
-        else:
-            positional.append(name)
-    return positional, passed, keyword
+            continue
+        name, _, default = (part.strip() for part in item.partition("="))
+        name = name.split(":")[0].strip()
+        try:
+            value = ast.literal_eval(default) if default else None
+        except (ValueError, SyntaxError):
+            value = _NO_LITERAL
+        parameters.append(Parameter(name, after_star, bool(default), value))
+    return parameters
 
 
-def test_the_api_reference_signatures_match_the_code() -> None:
-    text = (CORE / "references" / "API.md").read_text(encoding="utf-8")
-    start = text.index("## Capabilities and providers")
+def _literal(value: object) -> object:
+    if value is None or isinstance(value, bool | int | float | str):
+        return value
+    if isinstance(value, Mapping) and not value:
+        return {}
+    return _NO_LITERAL
+
+
+def _actual_parameters(target: object) -> list[Parameter]:
+    """The public contract of a callable or a configuration model.
+
+    ``self``/``cls`` and the variadic ``*args, **kwargs`` of ``object.__init__``
+    are not inputs; a model's inputs are its fields.
+    """
+    if isinstance(target, type) and issubclass(target, BaseModel):
+        return [
+            Parameter(
+                name,
+                keyword_only=True,
+                optional=not field.is_required(),
+                default=_literal(field.get_default(call_default_factory=True)),
+            )
+            for name, field in target.model_fields.items()
+        ]
+    if isinstance(target, type) and dataclasses.is_dataclass(target):
+        result = []
+        for field in dataclasses.fields(target):
+            if not field.init:
+                continue
+            if field.default is not dataclasses.MISSING:
+                default, optional = _literal(field.default), True
+            elif field.default_factory is not dataclasses.MISSING:
+                default, optional = _literal(field.default_factory()), True
+            else:
+                default, optional = None, False
+            result.append(Parameter(field.name, field.kw_only is True, optional, default))
+        return result
+    function = target.__init__ if isinstance(target, type) else target
+    assert callable(function)
+    result = []
+    for item in list(inspect.signature(function).parameters.values())[1:]:
+        if item.kind in (item.VAR_POSITIONAL, item.VAR_KEYWORD):
+            continue
+        optional = item.default is not item.empty
+        result.append(
+            Parameter(
+                item.name,
+                item.kind is item.KEYWORD_ONLY,
+                optional,
+                _literal(item.default) if optional else None,
+            )
+        )
+    return result
+
+
+def contract_problems(name: str, documented: str, target: object) -> list[str]:
+    """Every difference between a documented signature and the real one."""
+    expected = {item.name: item for item in _actual_parameters(target)}
+    written = {item.name: item for item in _documented_parameters(documented)}
+    problems = [f"{name}: undocumented parameter {key!r}" for key in expected.keys() - written]
+    problems += [
+        f"{name}: documented parameter {key!r} does not exist" for key in written.keys() - expected
+    ]
+    for key in expected.keys() & written.keys():
+        real, doc = expected[key], written[key]
+        if real.keyword_only != doc.keyword_only:
+            problems.append(f"{name}: {key!r} keyword-only is {real.keyword_only}")
+        if real.optional != doc.optional:
+            problems.append(f"{name}: {key!r} optional is {real.optional}")
+        elif (
+            real.optional
+            and real.default is not _NO_LITERAL
+            and doc.default is not _NO_LITERAL
+            and (type(real.default), real.default) != (type(doc.default), doc.default)
+        ):
+            problems.append(f"{name}: {key!r} defaults to {real.default!r}")
+    return problems
+
+
+def _section(text: str, heading: str) -> str:
+    start = text.index(heading)
     end = text.find("\n## ", start + 1)
-    capability = text[start : end if end != -1 else None]
-    checked = []
-    for row in capability.splitlines():
+    return text[start : end if end != -1 else None]
+
+
+def _public(name: str) -> object:
+    return getattr(agxai, name, None) or getattr(agxai.observability, name)
+
+
+def test_the_capability_contracts_match_the_code_exactly() -> None:
+    text = (CORE / "references" / "API.md").read_text(encoding="utf-8")
+    problems, checked = [], set()
+    for row in _section(text, "## Capabilities and providers").splitlines():
         if not row.startswith("| `"):
             continue
-        owner = getattr(agxai, row.split("`")[1])
+        owner = _public(row.split("`")[1])
         for name, parameters in SIGNATURE.findall(row):
-            documented = _documented_parameters(parameters)
-            built_in = getattr(agxai, name, None) or getattr(agxai.observability, name, None)
-            if isinstance(built_in, type) and issubclass(built_in, BaseModel):
-                # Pydantic models take their fields as keywords.
-                names = keyword_only = list(built_in.model_fields)
-            else:
-                target = built_in.__init__ if built_in is not None else getattr(owner, name)
-                actual = list(inspect.signature(target).parameters.values())[1:]
-                names = [item.name for item in actual]
-                keyword_only = [item.name for item in actual if item.kind is item.KEYWORD_ONLY]
-            positional, passed, keyword = documented
-            assert set(positional + passed + keyword) <= set(names), (name, names)
-            assert set(keyword) <= set(keyword_only), (name, keyword_only)
-            assert not set(positional) & set(keyword_only), (name, keyword_only)
-            checked.append(name)
-    assert {"evaluate", "LLMExplanationEngine", "LangfuseObservability"} <= set(checked)
+            problems += contract_problems(name, parameters, getattr(owner, name))
+            checked.add(name)
+    assert problems == []
+    assert {"write", "emit", "evaluate", "attribute", "explain", "delete_run"} <= checked
+
+
+def _built_in_providers() -> set[str]:
+    capabilities = (
+        agxai.ProvenanceStore,
+        agxai.ObservabilityProvider,
+        agxai.PolicyProvider,
+        agxai.CapturePolicy,
+        agxai.AttributionEngine,
+        agxai.ExplanationEngine,
+    )
+    names = set(agxai.__all__) | set(agxai.observability.__all__)
+    found = set()
+    for name in names:
+        value = _public(name)
+        if not isinstance(value, type):
+            continue
+        if (issubclass(value, capabilities) and not inspect.isabstract(value)) or (
+            name.endswith("Config") and name != "XAIConfig"
+        ):
+            found.add(name)
+    return found
+
+
+def test_every_built_in_provider_and_configuration_is_documented_exactly() -> None:
+    text = (CORE / "references" / "API.md").read_text(encoding="utf-8")
+    problems, documented = [], set()
+    for row in _section(text, "## Built-in providers").splitlines():
+        if not row.startswith("| `"):
+            continue
+        name = row.split("`")[1]
+        signatures = dict(SIGNATURE.findall(row))
+        assert name in signatures, f"{name} has no signature"
+        problems += contract_problems(name, signatures[name], _public(name))
+        documented.add(name)
+    assert problems == []
+    assert _built_in_providers() <= documented, _built_in_providers() - documented
+
+
+@pytest.mark.parametrize(
+    ("documented", "problem"),
+    [
+        ("*, deduplication_window=4096, client=None", "undocumented parameter 'owns_client'"),
+        (
+            "*, deduplication_window=4096, client=None, owns_client=False, extra=1",
+            "'extra' does not exist",
+        ),
+        ("*, deduplication_window=4096, client=None, owns_client=True", "defaults to False"),
+        ("*, deduplication_window=4096, client=None, owns_client", "optional is True"),
+        ("deduplication_window=4096, client=None, owns_client=False", "keyword-only is True"),
+    ],
+)
+def test_a_stale_or_incomplete_signature_fails_validation(documented: str, problem: str) -> None:
+    problems = contract_problems(
+        "LangfuseObservabilityConfig", documented, agxai.LangfuseObservabilityConfig
+    )
+    assert any(problem in item for item in problems), problems
+
+
+def test_the_contract_comparison_normalizes_self_and_object_init() -> None:
+    assert contract_problems("DefaultPolicyProvider", "", agxai.DefaultPolicyProvider) == []
+    assert contract_problems("emit", "event", agxai.ObservabilityProvider.emit) == []
+    assert contract_problems("StoreFilter", "application_id", agxai.StoreFilter) != []
 
 
 async def test_the_api_reference_describes_shared_immutable_records() -> None:

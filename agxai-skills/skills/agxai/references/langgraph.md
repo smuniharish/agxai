@@ -200,7 +200,7 @@ Pass identifiers in the LangChain config of each call:
 await graph.ainvoke(
     payload,
     {
-        "metadata": {"trace_id": "req-8841", "xai_tenant_id": "globex"},
+        "metadata": {"trace_id": "req-8841"},
         "configurable": {"thread_id": "review-42"},
     },
 )
@@ -208,6 +208,9 @@ await graph.ainvoke(
 
 - `trace_id` ties runs of different graphs and services to one request, and
   observability adapters attach it as `xai.trace_id`.
-- `xai_application_id`, `xai_tenant_id`, `xai_graph_id`, and `xai_run_id`
-  override the runtime's defaults for one call.
+- `xai_graph_id` and `xai_run_id` name the graph and a new run for one call.
+- The application and tenant come from the runtime's `XAIConfig`, built from
+  authenticated server-side context. By default (`identity_metadata=REJECT`)
+  `xai_application_id`/`xai_tenant_id` naming another namespace raise
+  `ValueError`, so a forwarded client config cannot pick a tenant.
 - Query a store with `StoreFilter(application_id=..., tenant_id=..., run_id=...)`.

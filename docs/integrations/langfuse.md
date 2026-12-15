@@ -16,7 +16,13 @@ runtime.register(LangfuseObservability())
 
 Without a `client`, the adapter uses `langfuse.get_client()`, which reads
 `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_BASE_URL` from the
-environment. To reuse a configured client, pass `client=`.
+environment. To reuse a configured client, pass it in the configuration:
+
+```python
+from agxai import LangfuseObservabilityConfig
+
+runtime.register(LangfuseObservability(LangfuseObservabilityConfig(client=langfuse_client)))
+```
 
 ## What appears in Langfuse
 
@@ -44,7 +50,8 @@ attribute, and the run ID groups the events.
 
 `await runtime.flush()` flushes the Langfuse client. The SDK's `get_client()`
 can return shared process-wide resources, so the adapter borrows clients by
-default and does not shut them down. Set `owns_client=True` only when your
+default and does not shut them down. Set `owns_client=True` (together with
+`client`) only when your
 application is responsible for shutting down the client and any resources it
 shares; in that case `await runtime.close()` calls its `shutdown()`.
 

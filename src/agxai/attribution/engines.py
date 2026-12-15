@@ -12,7 +12,10 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from statistics import fmean
-from typing import TYPE_CHECKING
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Self
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..core.contracts import AttributionEngine
 from ..core.models import (
@@ -45,6 +48,31 @@ def _subject(context: ExplanationContext) -> UUID:
     return context.decision.id if context.decision else context.execution.id
 
 
+class RuleBasedAttributionConfig(BaseModel):
+    """Configuration of a `RuleBasedAttribution`, and its only constructor argument."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rules: Mapping[str, float | Rule] = Field(
+        default_factory=dict,
+        description=(
+            "Per-factor rules keyed by factor name: a finite constant score, or a "
+            "callable ``(factor, context) -> float``. Stored read-only."
+        ),
+    )
+    normalize: bool = Field(
+        default=True, description="Scale scores to an absolute-score sum of one."
+    )
+
+    @field_validator("rules", mode="after")
+    @classmethod
+    def _freeze_rules(cls, rules: Mapping[str, float | Rule]) -> Mapping[str, float | Rule]:
+        for name, rule in rules.items():
+            if not callable(rule) and not math.isfinite(rule):
+                raise ValueError(f"the constant rule for factor {name!r} must be finite")
+        return MappingProxyType(dict(rules))
+
+
 class RuleBasedAttribution(AttributionEngine):
     """Attribute a decision from its explicit `DecisionFactor`s.
 
@@ -54,14 +82,18 @@ class RuleBasedAttribution(AttributionEngine):
     so ``AttributionResult.confidence`` is ``None``.
     """
 
-    def __init__(
-        self,
-        *,
-        rules: Mapping[str, float | Rule] | None = None,
-        normalize: bool = True,
-    ) -> None:
-        self.rules = dict(rules or {})
-        self.normalize = normalize
+    def __init__(self, config: RuleBasedAttributionConfig | None = None) -> None:
+        self.config = config or RuleBasedAttributionConfig()
+
+    @property
+    def rules(self) -> Mapping[str, float | Rule]:
+        """The configured per-factor rules (read-only)."""
+        return self.config.rules
+
+    @property
+    def normalize(self) -> bool:
+        """Whether results are normalized."""
+        return self.config.normalize
 
     async def attribute(self, context: ExplanationContext) -> AttributionResult:
         """Score every factor of ``context.decision``, sorted by factor name."""
@@ -105,6 +137,16 @@ class RuleBasedAttribution(AttributionEngine):
         )
 
 
+class EvidenceAttributionConfig(BaseModel):
+    """Configuration of an `EvidenceAttribution`, and its only constructor argument."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    normalize: bool = Field(
+        default=True, description="Scale scores to an absolute-score sum of one."
+    )
+
+
 class EvidenceAttribution(AttributionEngine):
     """Attribute a decision from the strength of its supporting evidence.
 
@@ -115,8 +157,13 @@ class EvidenceAttribution(AttributionEngine):
     ``None`` when no evidence was considered.
     """
 
-    def __init__(self, *, normalize: bool = True) -> None:
-        self.normalize = normalize
+    def __init__(self, config: EvidenceAttributionConfig | None = None) -> None:
+        self.config = config or EvidenceAttributionConfig()
+
+    @property
+    def normalize(self) -> bool:
+        """Whether results are normalized."""
+        return self.config.normalize
 
     async def attribute(self, context: ExplanationContext) -> AttributionResult:
         """Score the evidence supporting ``context.decision``, sorted by evidence ID."""
@@ -163,6 +210,42 @@ class EvidenceAttribution(AttributionEngine):
         )
 
 
+class HybridAttributionConfig(BaseModel):
+    """Configuration of a `HybridAttribution`, and its only constructor argument.
+
+    Raises:
+        pydantic.ValidationError: If a weight is negative or not finite, or
+            both weights are zero.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True)
+
+    rule_based: RuleBasedAttribution | None = Field(
+        default=None,
+        description=(
+            "Engine scoring decision factors; defaults to an unnormalized "
+            "`RuleBasedAttribution`. Its own normalization is irrelevant: each "
+            "family is normalized before weighting."
+        ),
+    )
+    evidence: EvidenceAttribution | None = Field(
+        default=None,
+        description="Engine scoring evidence; defaults to an unnormalized `EvidenceAttribution`.",
+    )
+    rule_weight: float = Field(default=0.5, description="Share of the decision factors.")
+    evidence_weight: float = Field(default=0.5, description="Share of the evidence.")
+    normalize: bool = Field(
+        default=True, description="Scale the combined scores to an absolute-score sum of one."
+    )
+
+    @model_validator(mode="after")
+    def _valid_weights(self) -> Self:
+        weights = (self.rule_weight, self.evidence_weight)
+        if not all(math.isfinite(weight) and weight >= 0 for weight in weights) or not any(weights):
+            raise ValueError("attribution weights must be finite, non-negative, and not both zero")
+        return self
+
+
 class HybridAttribution(AttributionEngine):
     """Combine decision factors and evidence, each with a fixed share (the default engine).
 
@@ -176,23 +259,29 @@ class HybridAttribution(AttributionEngine):
     strength.
     """
 
-    def __init__(
-        self,
-        *,
-        rule_based: RuleBasedAttribution | None = None,
-        evidence: EvidenceAttribution | None = None,
-        rule_weight: float = 0.5,
-        evidence_weight: float = 0.5,
-        normalize: bool = True,
-    ) -> None:
-        weights = (rule_weight, evidence_weight)
-        if not all(math.isfinite(weight) and weight >= 0 for weight in weights) or not any(weights):
-            raise ValueError("attribution weights must be finite, non-negative, and not both zero")
-        self.rule_based = rule_based or RuleBasedAttribution(normalize=False)
-        self.evidence = evidence or EvidenceAttribution(normalize=False)
-        self.rule_weight = rule_weight
-        self.evidence_weight = evidence_weight
-        self.normalize = normalize
+    def __init__(self, config: HybridAttributionConfig | None = None) -> None:
+        self.config = config or HybridAttributionConfig()
+        self.rule_based = self.config.rule_based or RuleBasedAttribution(
+            RuleBasedAttributionConfig(normalize=False)
+        )
+        self.evidence = self.config.evidence or EvidenceAttribution(
+            EvidenceAttributionConfig(normalize=False)
+        )
+
+    @property
+    def rule_weight(self) -> float:
+        """The share of the decision factors."""
+        return self.config.rule_weight
+
+    @property
+    def evidence_weight(self) -> float:
+        """The share of the evidence."""
+        return self.config.evidence_weight
+
+    @property
+    def normalize(self) -> bool:
+        """Whether the combined result is normalized."""
+        return self.config.normalize
 
     async def attribute(self, context: ExplanationContext) -> AttributionResult:
         """Return the weighted combination of rule and evidence contributions."""

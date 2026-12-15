@@ -30,6 +30,7 @@ from agxai import (
     ExplanationRequest,
     FinishRunRequest,
     LLMExplanationEngine,
+    LLMExplanationEngineConfig,
     PolicyAction,
     PolicyDecision,
     PolicyProvider,
@@ -115,37 +116,43 @@ async def main() -> None:
             llm_explanation_enabled=use_llm, operation_timeout_seconds=60, graph_id="underwriting"
         )
     )
-    _run, decision = await record_underwriting_decision(runtime)
-    engines: dict[str, ExplanationEngine] = {"structured": StructuredExplanationEngine()}
-    policies = {"permissive": PermissivePolicy(), "audience-scoped": AudienceScopedPolicy()}
+    try:
+        _run, decision = await record_underwriting_decision(runtime)
+        engines: dict[str, ExplanationEngine] = {"structured": StructuredExplanationEngine()}
+        policies = {"permissive": PermissivePolicy(), "audience-scoped": AudienceScopedPolicy()}
 
-    print(f"{'audience':<10} {'policy':<16} {'engine':<10} {'factors':>7} {'evidence':>8}  summary")
-    rows = 0
-    async with AsyncExitStack() as resources:
-        if use_llm:
-            model = await resources.enter_async_context(chat_model())
-            engines["llm"] = LLMExplanationEngine(model=model, enabled=True, timeout=60)
-        for audience in Audience:
-            for policy_name, policy in policies.items():
-                for engine_name, engine in engines.items():
-                    runtime.register(policy)
-                    runtime.register(engine)
-                    started = time.perf_counter()
-                    explanation = await runtime.explain_decision(
-                        ExplanationRequest(decision_id=decision.id, audience=audience)
-                    )
-                    elapsed = time.perf_counter() - started
-                    withheld = policy_name == "audience-scoped" and audience in RESTRICTED
-                    assert bool(explanation.contributing_factors) is not withheld
-                    assert len(explanation.supporting_evidence) == (0 if withheld else 2)
-                    rows += 1
-                    print(
-                        f"{audience:<10} {policy_name:<16} {engine_name:<10} "
-                        f"{len(explanation.contributing_factors):>7} "
-                        f"{len(explanation.supporting_evidence):>8}  "
-                        f"{explanation.summary}  [{elapsed:.2f}s]"
-                    )
-    print(f"\n{rows} combinations checked; every row matched its disclosure policy.")
+        header = f"{'audience':<10} {'policy':<16} {'engine':<10} {'factors':>7} {'evidence':>8}"
+        print(f"{header}  summary")
+        rows = 0
+        async with AsyncExitStack() as resources:
+            if use_llm:
+                model = await resources.enter_async_context(chat_model())
+                engines["llm"] = LLMExplanationEngine(
+                    LLMExplanationEngineConfig(model=model, enabled=True, timeout=60)
+                )
+            for audience in Audience:
+                for policy_name, policy in policies.items():
+                    for engine_name, engine in engines.items():
+                        runtime.register(policy)
+                        runtime.register(engine)
+                        started = time.perf_counter()
+                        explanation = await runtime.explain_decision(
+                            ExplanationRequest(decision_id=decision.id, audience=audience)
+                        )
+                        elapsed = time.perf_counter() - started
+                        withheld = policy_name == "audience-scoped" and audience in RESTRICTED
+                        assert bool(explanation.contributing_factors) is not withheld
+                        assert len(explanation.supporting_evidence) == (0 if withheld else 2)
+                        rows += 1
+                        print(
+                            f"{audience:<10} {policy_name:<16} {engine_name:<10} "
+                            f"{len(explanation.contributing_factors):>7} "
+                            f"{len(explanation.supporting_evidence):>8}  "
+                            f"{explanation.summary}  [{elapsed:.2f}s]"
+                        )
+        print(f"\n{rows} combinations checked; every row matched its disclosure policy.")
+    finally:
+        await runtime.close()
 
 
 if __name__ == "__main__":

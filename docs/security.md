@@ -21,7 +21,9 @@ protects by default and what a deployment must still decide.
   captured state or other supplied values; the redactor cannot reliably
   identify arbitrary reasoning text.
 - **Tenant isolation.** Every record carries application, tenant, and run IDs,
-  and store queries are scoped by them.
+  and store queries are scoped by them. By default a call's metadata cannot
+  move a run into another application or tenant; see
+  [Tenant identity is not authentication](#tenant-identity-is-not-authentication).
 - **Policy-filtered explanations.** Every explanation passes the exposure
   policy. If the policy fails, no explanation is returned.
 - **Opt-in model calls.** LLM-phrased explanations need two explicit settings,
@@ -29,6 +31,33 @@ protects by default and what a deployment must still decide.
 - **No ambient configuration.** The core reads no environment variables.
   Provider SDKs read their own credentials, and nothing is enabled by the mere
   presence of a key.
+
+## Tenant identity is not authentication
+
+`agxai` does not authenticate users. An application ID or a tenant ID is a
+namespace: it decides where a run's records are stored, queried, and deleted.
+It does not prove who the caller is.
+
+- Derive the tenant from authenticated server-side context, such as a verified
+  session or token, and give each tenant a runtime configured with that
+  tenant's ID.
+- Never forward caller-controlled metadata as trusted identity. If your server
+  passes a client's `RunnableConfig` to an instrumented graph, the client
+  controls its `metadata`.
+- `XAIConfig.identity_metadata` decides what `xai_application_id` and
+  `xai_tenant_id` in a call's metadata may do. The default, `REJECT`, raises
+  `ValueError` before the graph runs when they name another application or
+  tenant than the runtime's configuration, so a forwarded config cannot pick a
+  namespace. `IGNORE` uses the configured IDs whatever the metadata says.
+  `TRUSTED` lets the metadata choose, and is only for metadata your own server
+  builds from authenticated context.
+- `xai_graph_id` and `xai_run_id` are accepted in every mode. They label a graph
+  and a new run inside the configured namespace and cannot reach another
+  tenant's records.
+- Authorization stays with your application. `delete_run`, and any query or
+  export your application exposes, needs an application-level check that the
+  authenticated caller may act on that tenant and run; see
+  [Authorizing a deletion](architecture/storage.md#authorizing-a-deletion).
 
 ## What can enter the record
 

@@ -3,7 +3,14 @@
 import logging
 from importlib.metadata import PackageNotFoundError, version
 
-from .attribution import EvidenceAttribution, HybridAttribution, RuleBasedAttribution
+from .attribution import (
+    EvidenceAttribution,
+    EvidenceAttributionConfig,
+    HybridAttribution,
+    HybridAttributionConfig,
+    RuleBasedAttribution,
+    RuleBasedAttributionConfig,
+)
 from .config import XAIConfig
 from .core import (
     AttributionEngine,
@@ -34,6 +41,7 @@ from .core import (
     HumanInteraction,
     HumanInteractionInput,
     HumanInteractionType,
+    IdentityMetadataMode,
     InterruptEvent,
     LineageQuery,
     MemoryInput,
@@ -63,12 +71,18 @@ from .core import (
     ToolExecutionInput,
     ToolStatus,
 )
-from .explanation import LLMExplanationEngine, StructuredExplanationEngine
+from .explanation import (
+    LLMExplanationEngine,
+    LLMExplanationEngineConfig,
+    StructuredExplanationEngine,
+)
 from .integrations import FrameworkInstrumentor
 from .observability import (
     LangfuseObservability,
+    LangfuseObservabilityConfig,
     NoOpObservability,
     OpenTelemetryObservability,
+    OpenTelemetryObservabilityConfig,
 )
 from .plugins import PluginManager, PluginRegistration, SemanticArtifact, XAIPlugin
 from .policy import DefaultCapturePolicy, DefaultPolicyProvider, Redactor
@@ -110,6 +124,7 @@ __all__ = [
     "DeletionStatus",
     "Evidence",
     "EvidenceAttribution",
+    "EvidenceAttributionConfig",
     "EvidenceInput",
     "EvidenceType",
     "Execution",
@@ -126,10 +141,14 @@ __all__ = [
     "HumanInteractionInput",
     "HumanInteractionType",
     "HybridAttribution",
+    "HybridAttributionConfig",
+    "IdentityMetadataMode",
     "InMemoryProvenanceStore",
     "InterruptEvent",
     "LLMExplanationEngine",
+    "LLMExplanationEngineConfig",
     "LangfuseObservability",
+    "LangfuseObservabilityConfig",
     "LineageQuery",
     "MemoryInput",
     "MemoryOperation",
@@ -138,6 +157,7 @@ __all__ = [
     "NodeExecutionInput",
     "ObservabilityProvider",
     "OpenTelemetryObservability",
+    "OpenTelemetryObservabilityConfig",
     "PluginManager",
     "PluginRegistration",
     "PolicyAction",
@@ -153,6 +173,7 @@ __all__ = [
     "RetrievedDocument",
     "RetrievedDocumentInput",
     "RuleBasedAttribution",
+    "RuleBasedAttributionConfig",
     "Run",
     "RunDeletionReport",
     "RunInterrupt",

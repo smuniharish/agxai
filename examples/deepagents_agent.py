@@ -31,34 +31,37 @@ def word_count(text: str) -> int:
 
 async def main() -> None:
     runtime = XAIRuntime(XAIConfig(graph_id="deep-research"))
-    question = "Count the words in: explainability makes agents accountable."
-    async with chat_model() as model:
-        agent = create_deep_agent(
-            model=model,
-            tools=[word_count],
-            system_prompt=(
-                "You are a concise research assistant. Use the word_count tool on any text "
-                "you are given, then report the count."
-            ),
-        )
-        with runtime.collect_runs() as runs:
-            result = await runtime.instrument(agent).ainvoke(
-                {"messages": [{"role": "user", "content": question}]}
+    try:
+        question = "Count the words in: explainability makes agents accountable."
+        async with chat_model() as model:
+            agent = create_deep_agent(
+                model=model,
+                tools=[word_count],
+                system_prompt=(
+                    "You are a concise research assistant. Use the word_count tool on any text "
+                    "you are given, then report the count."
+                ),
             )
-    (run,) = runs
-    execution = run.execution
+            with runtime.collect_runs() as runs:
+                result = await runtime.instrument(agent).ainvoke(
+                    {"messages": [{"role": "user", "content": question}]}
+                )
+        (run,) = runs
+        execution = run.execution
 
-    print(f"Agent: {result['messages'][-1].content}")
-    show(
-        "Captured for one run",
-        {
-            "run_id": run.run_id,
-            "status": execution.status,
-            "nodes": dict(Counter(node.node_id for node in execution.nodes)),
-            "tools": [f"{item.tool_name}: {item.status}" for item in execution.tools],
-            "state_transitions": len(execution.state_transitions),
-        },
-    )
+        print(f"Agent: {result['messages'][-1].content}")
+        show(
+            "Captured for one run",
+            {
+                "run_id": run.run_id,
+                "status": execution.status,
+                "nodes": dict(Counter(node.node_id for node in execution.nodes)),
+                "tools": [f"{item.tool_name}: {item.status}" for item in execution.tools],
+                "state_transitions": len(execution.state_transitions),
+            },
+        )
+    finally:
+        await runtime.close()
 
 
 if __name__ == "__main__":

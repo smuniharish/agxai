@@ -7,9 +7,11 @@ import base64
 import binascii
 import html
 import json
+import math
 import re
 import unicodedata
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated
 from urllib.parse import unquote
@@ -833,6 +835,45 @@ def _enforce_custom_output(result: Explanation, approved: Explanation) -> Explan
     )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LLMExplanationEngineConfig:
+    """Configuration of an `LLMExplanationEngine`, and its only constructor argument.
+
+    A dataclass rather than a Pydantic model so the optional LangChain model
+    type is never imported at runtime. The engine is disabled by default; a
+    disabled engine never calls its model, which may still be injected ahead
+    of a staged rollout.
+
+    Raises:
+        ValueError: If ``timeout`` is not a finite number greater than zero,
+            ``enabled`` is set without a ``model``, or ``model`` has no
+            ``ainvoke`` method.
+        TypeError: If ``enabled`` is not a ``bool``.
+    """
+
+    model: BaseChatModel | Runnable[str, str] | None = None
+    """The injected LangChain chat model or ``Runnable[str, str]``."""
+    enabled: bool = False
+    """Whether the engine may call ``model``."""
+    timeout: float = 30.0
+    """Seconds allowed for one model call."""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise TypeError("enabled must be a bool")
+        if (
+            isinstance(self.timeout, bool)
+            or not isinstance(self.timeout, int | float)
+            or not math.isfinite(self.timeout)
+            or self.timeout <= 0
+        ):
+            raise ValueError("timeout must be a finite number greater than zero")
+        if self.model is not None and not callable(getattr(self.model, "ainvoke", None)):
+            raise ValueError("model must be a LangChain chat model or Runnable with ainvoke")
+        if self.enabled and self.model is None:
+            raise ValueError("an enabled LLMExplanationEngine requires a model")
+
+
 class LLMExplanationEngine(StructuredExplanationEngine):
     """Opt-in model selection from a deterministic set of authorized sentences.
 
@@ -843,25 +884,31 @@ class LLMExplanationEngine(StructuredExplanationEngine):
 
     requires_llm = True
 
-    def __init__(
-        self,
-        *,
-        model: BaseChatModel | Runnable[str, str] | None = None,
-        enabled: bool = False,
-        timeout: float = 30.0,
-    ) -> None:
-        if timeout <= 0:
-            raise ValueError("timeout must be greater than zero")
-        self.model = model
-        self.enabled = enabled
-        self.timeout = timeout
+    def __init__(self, config: LLMExplanationEngineConfig | None = None) -> None:
+        self.config = config or LLMExplanationEngineConfig()
+
+    @property
+    def model(self) -> BaseChatModel | Runnable[str, str] | None:
+        """The injected model; never called while the engine is disabled."""
+        return self.config.model
+
+    @property
+    def enabled(self) -> bool:
+        """Whether the engine may call its model."""
+        return self.config.enabled
+
+    @property
+    def timeout(self) -> float:
+        """Seconds allowed for one model call."""
+        return self.config.timeout
 
     async def explain(self, context: ExplanationContext) -> Explanation:
         """Phrase the structured explanation of ``context`` with the injected model."""
         if not self.enabled:
-            raise RuntimeError("LLM explanations are disabled; construct with enabled=True")
-        if self.model is None:
-            raise RuntimeError("LLM explanations require an injected LangChain model")
+            raise RuntimeError(
+                "LLM explanations are disabled; configure LLMExplanationEngineConfig(enabled=True)"
+            )
+        assert self.model is not None  # an enabled configuration always has a model
 
         structured = await super().explain(context)
         if _Disclosure(context).withhold_related:

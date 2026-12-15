@@ -56,6 +56,21 @@ class FailureMode(StrEnum):
     STRICT = "strict"
 
 
+class IdentityMetadataMode(StrEnum):
+    """Whether per-call metadata may set a run's application and tenant.
+
+    The application and tenant IDs name the namespace that stores read, write,
+    and delete in. They are not proof of identity: see `XAIConfig.identity_metadata`.
+    """
+
+    REJECT = "reject"
+    """A call whose metadata names another application or tenant raises ``ValueError``."""
+    IGNORE = "ignore"
+    """Identity metadata is ignored; the configured application and tenant are used."""
+    TRUSTED = "trusted"
+    """Metadata sets the application and tenant. Only for metadata your server builds."""
+
+
 class ExecutionStatus(StrEnum):
     """Lifecycle status of an execution or a node execution."""
 
