@@ -90,7 +90,7 @@ A step that succeeded is never repeated, so a retry after a failed event
 delivery does not create a second interaction or terminal event. A delivery
 that failed is sent again with the same event, so stores (which upsert by ID)
 and observability adapters (which deduplicate by event ID) keep one copy.
-Retries are in-process only: AGXAI has no durable outbox, so a run whose
+Retries are in-process only: agxai has no durable outbox, so a run whose
 finalization was cut short by a process exit stays `running` in the store.
 
 A record added after a run has finished, such as an approval made outside the
@@ -152,8 +152,9 @@ policy, attribution, explanation, plugin delivery) is one *operation*.
 - At most `max_concurrency` operations run at once across the runtime's threads
   and event loops. Operations over the limit wait until capacity is free.
 - Each operation has one budget of `operation_timeout_seconds`. Waiting for
-  capacity and running both count against it, so a saturated or slow backend
-  surfaces as a `TimeoutError` instead of a stalled graph.
+  capacity and running both count against it. The timeout can cancel an async
+  wait, but it cannot interrupt synchronous work that blocks the event loop.
+  Keep blocking work off the event loop in custom providers and callbacks.
 - Cancel operations before stopping their event loops.
 - Events recorded in one run have a total order, even when they are recorded
   concurrently.

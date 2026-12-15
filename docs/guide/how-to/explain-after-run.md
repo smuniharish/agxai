@@ -38,7 +38,7 @@ assert len(runs) == 2
 
 Work that does not go through an instrumented graph, such as a batch scoring
 job or a rules engine, can still record evidence and decisions. Start and
-finish the run yourself, and pass it explicitly:
+finish the run yourself, and make it current with `activate_run`:
 
 ```python
 run = await runtime.start_run(

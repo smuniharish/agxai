@@ -77,7 +77,7 @@ recorded a decision with that ID.
 ## One request object per operation
 
 Most operations take a request model from this page. The others still take
-exactly one typed object: a configuration model, or an AGXAI provider,
+exactly one typed object: a configuration model, or an agxai provider,
 extension, or capability class whose interface is its schema.
 
 | Operation | Single input | Why |

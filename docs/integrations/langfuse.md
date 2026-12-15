@@ -58,7 +58,8 @@ shares; in that case `await runtime.close()` calls its `shutdown()`.
 ## Overhead
 
 The Langfuse client batches exports, avoiding a network round trip for each
-event. With Langfuse 5.2 on a development laptop, an event held the loop for
-about 0.12 ms at the median and 0.4 ms at p95. Measure your own environment
+event. In the [benchmark run](../benchmarks.md#emit-latency) with Langfuse
+5.3.0, an event held the loop for about 0.25 ms at the median and 0.47 ms at
+p95. Measure your own environment
 with `scripts/benchmark_overhead.py`; see
 [Testing](../development/testing.md#measuring-overhead).

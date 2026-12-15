@@ -127,7 +127,7 @@ page content in the result are not stored.
 Excluding `messages` removes only that copy. The same content can still reach
 the record through another state key your graph writes it to, through evidence
 summaries or metadata your code records, or through your tracing backend and
-model provider, which AGXAI does not control. Credential-named keys are always
+model provider, which agxai does not control. Credential-named keys are always
 redacted, but page text and personal data have no reliable key name to match.
 See [State capture](../../getting-started/configuration.md#state-capture).
 

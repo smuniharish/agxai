@@ -34,7 +34,9 @@ are responsible for:
 - keeping API keys and connection strings outside source control; and
 - reviewing integrations' own security and data-handling terms.
 
-`agxai` is not designed to collect private model chain-of-thought.
+Built-in explanations do not request or infer private model chain-of-thought.
+Keep private reasoning out of captured state and evidence; the redactor cannot
+reliably identify it in arbitrary text.
 Do not rely on explanation artifacts as a substitute for authorization,
 auditing, incident response, or security controls.
 

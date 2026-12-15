@@ -38,9 +38,10 @@ Any LangChain chat model works, including OpenAI-compatible gateways via
 `ChatOpenAI(base_url=...)`, Anthropic, or a local model. The model is injected:
 the engine never creates one.
 
-Two time limits apply. `timeout` bounds the model call, and the runtime's
-`operation_timeout_seconds` (10 seconds by default) bounds the whole
-explanation step. Raise both to suit your model's latency.
+Two async timeouts apply. `timeout` applies to the model call, and the runtime's
+`operation_timeout_seconds` (10 seconds by default) also covers the wait for
+an instrumentation slot and the explanation step. Neither can interrupt
+synchronous work that blocks the event loop. Set both to suit your model's latency.
 
 ## Output shape
 

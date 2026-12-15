@@ -18,8 +18,9 @@
 
 agxai records what your agent ran, the evidence it used and the decisions it
 made, then explains each decision to the reader asking: in full for an
-auditor, with internal scores withheld for a customer. It works with LangGraph
-and LangChain out of the box, and with any other framework through one ABC.
+auditor, with internal scores withheld for a customer. LangGraph and LangChain
+support ships as an optional extra, and any other framework connects through
+one ABC.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/smuniharish/agxai/master/docs/assets/diagrams/architecture-overview.png" alt="agxai architecture" width="720">

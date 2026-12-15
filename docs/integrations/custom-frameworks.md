@@ -8,8 +8,8 @@ pip install agxai
 
 `agxai` ships an optional LangGraph/LangChain integration. Agno, CrewAI, and
 other frameworks can be connected by developers through the
-`FrameworkInstrumentor` abstract base class. These are extension possibilities,
-not claims of bundled or certified adapters.
+`FrameworkInstrumentor` abstract base class. agxai does not bundle or certify
+adapters for them.
 
 ## Implement the call boundary
 

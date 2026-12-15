@@ -59,7 +59,7 @@ public class and function.
 
 Captured values are redacted on a best-effort basis, explanations are filtered
 per audience or not returned, and records are scoped to an application,
-tenant, and run. AGXAI does not authenticate audiences, classify every kind of
+tenant, and run. agxai does not authenticate audiences, classify every kind of
 sensitive data, secure your backends, or erase data that external backends
 already hold. See [Disclosure policy](disclosure-policy.md),
 [Deleting a run](storage.md#deleting-a-run), and [Security](../security.md).

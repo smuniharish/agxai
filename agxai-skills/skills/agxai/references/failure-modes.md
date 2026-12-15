@@ -16,8 +16,9 @@ runtime = XAIRuntime(XAIConfig(failure_mode=FailureMode.FAIL_CLOSED))
 | `FAIL_CLOSED` | `XAIInstrumentationError` is raised, also from inside the graph call. |
 | `STRICT` | Like `FAIL_CLOSED`; semantic artifacts need a plugin and execution/provenance records need a store. Provider success does not guarantee durable persistence. |
 
-Explanations fail closed in every mode. A slow backend is bounded by
-`operation_timeout_seconds`.
+Explanations fail closed in every mode. `operation_timeout_seconds` can cancel
+an async backend wait, but it cannot interrupt synchronous work that blocks
+the event loop.
 
 ## Record work outside a graph
 

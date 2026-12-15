@@ -37,8 +37,8 @@ and says so. See the [fraud review example](../examples/full-explanation.md).
   graph.
 - **Forward explainability events** to the same backend with an adapter
   ([Langfuse](langfuse.md) or [OpenTelemetry](opentelemetry.md)).
-  Every event carries `xai.run_id`,
-  `xai.trace_id`, and `xai.thread_id`, so both views of a call can be joined.
+  Every event carries `xai.run_id`, plus `xai.trace_id` and `xai.thread_id`
+  when the call has them, so both views of a call can be joined.
 - **Pass a `trace_id`** in the call's metadata to tie the explainability record
   to the request ID your tracing already uses.
 

@@ -164,11 +164,11 @@ class XAIConfig(BaseModel):
         default=10.0,
         gt=0,
         description=(
-            "Upper bound, in seconds, for one instrumentation operation, "
-            "including time spent waiting for a `max_concurrency` slot. An "
-            "operation that exceeds it fails with `TimeoutError` and is handled "
-            "according to `failure_mode`, so a slow provider cannot stall a "
-            "graph run indefinitely."
+            "Async timeout, in seconds, for one instrumentation operation, "
+            "including time spent waiting for a `max_concurrency` slot. The "
+            "timeout can cancel an async wait, but cannot interrupt synchronous "
+            "work that blocks the event loop. A `TimeoutError` is handled "
+            "according to `failure_mode`."
         ),
     )
     redact_emails: bool = Field(

@@ -1,5 +1,9 @@
 # Observability
 
+An `ObservabilityProvider` receives every canonical event that the capture
+policy allows and forwards it to a tracing backend. One provider is active per
+runtime. The default, `NoOpObservability`, discards events.
+
 The bundled adapter base validates and credential-minimizes a copy of every
 event, including events emitted directly rather than through a runtime. A
 runtime additionally applies its configured email, phone, and custom-pattern
@@ -10,10 +14,6 @@ preserve the same boundary.
 A duplicate of an event whose delivery is still in progress reports that
 delivery's outcome rather than an early success. If the delivery fails, the
 event can be emitted again.
-
-An `ObservabilityProvider` receives every canonical event that the capture
-policy allows and forwards it to a tracing backend. One provider is active per
-runtime. The default, `NoOpObservability`, discards events.
 
 ![How canonical events reach each backend](../assets/diagrams/observability-boundary.png)
 

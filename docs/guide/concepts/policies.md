@@ -168,7 +168,7 @@ result does not depend on the order of the policies:
 ### Whole-explanation withholding
 
 When `withhold_related=True` (the default) and any applicable policy denies a
-field, returns `allowed=False`, or uses an allowlist, AGXAI returns a generic
+field, returns `allowed=False`, or uses an allowlist, agxai returns a generic
 explanation without decision or execution details. This avoids semantic
 inference through fields such as `risk=0.91` or evidence saying "review above
 0.8" when `selected_action` is restricted. It also avoids sending restricted

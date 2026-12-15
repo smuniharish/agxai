@@ -13,9 +13,9 @@ uv run python examples/explanation_disclosure_matrix.py
 ## The policies
 
 `PermissivePolicy` discloses everything to everyone. `AudienceScopedPolicy`
-gives business and end-user audiences the outcome and reasons only:
-this example explicitly opts into partial disclosure with
-`withhold_related=False`. Review all authorized fields for inference risks.
+gives business and end-user audiences the outcome and reasons only. It opts
+into partial disclosure with `withhold_related=False`, so review every
+authorized field for inference risks.
 
 ```python
 RESTRICTED = frozenset({Audience.BUSINESS, Audience.END_USER})

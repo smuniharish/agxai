@@ -57,15 +57,17 @@ run terminal or emit a terminal event. In fail-open mode it returns normally
 and leaves the run `running`; check `runtime.errors` and retry finalization after
 the store recovers. In strict and fail-closed modes the write failure is raised.
 A run whose startup fails is not returned or added to `collect_runs`; when its
-initial `Execution` was stored before a later startup failure, AGXAI attempts to
+initial `Execution` was stored before a later startup failure, agxai attempts to
 mark that record failed.
 
 ## What counts as an instrumentation failure
 
-Store writes, observability emits, capture-policy evaluation, plugin delivery,
-and the custom state-capture callable. Each operation is bounded by
-`operation_timeout_seconds`, including the wait for one of `max_concurrency`
-slots, so a slow backend becomes a `TimeoutError` instead of a stalled graph.
+Store writes, observability emits, capture-policy evaluation, and plugin
+delivery use `operation_timeout_seconds`, including the wait for one of
+`max_concurrency` slots. An async wait that times out raises `TimeoutError`.
+The synchronous custom state-capture callable follows the failure mode if it
+raises, but it is not timed. See
+[Concurrency and timeouts](../../architecture/runtime.md#concurrency-and-timeouts).
 
 Your graph's own exceptions are never affected. A node that raises fails the
 call exactly as it would without instrumentation, in every mode.

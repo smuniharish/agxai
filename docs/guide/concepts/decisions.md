@@ -89,7 +89,7 @@ From the [canonical model gallery](https://github.com/smuniharish/agxai/blob/mas
 
 Every recorded decision is kept on its run (`run.decisions`) and delivered to
 registered plugins. To explain one after the graph call returns, keep the run
-with `collect_runs` and pass both to `explain_decision`:
+with `collect_runs` and pass the decision's ID to `explain_decision`:
 
 ```python
 with runtime.collect_runs() as runs:

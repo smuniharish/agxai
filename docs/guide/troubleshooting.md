@@ -75,9 +75,11 @@ Explanations fail closed in every mode. The message names the step:
 | `attribution failed; see XAIRuntime.errors` | Your `AttributionEngine` raised, or a rule returned a non-finite score. |
 | `explanation failed; see XAIRuntime.errors` | The engine raised, or an LLM reply was invalid or timed out. Raise `operation_timeout_seconds` for slow models. |
 
-`ValueError: decision does not belong to the given run` means
-`explain_decision` received a decision from a different run. Pass the run the
-decision was recorded in.
+`ValueError: decision was not recorded in a live run of this runtime` means
+`explain_decision` could not find the decision among the runs this runtime
+still holds: it was recorded by another runtime, its run was deleted, or
+nothing references the run any more. Keep the run, for example with
+`collect_runs()`, until its decisions are explained.
 
 ## Timeouts in `runtime.errors`
 
@@ -97,9 +99,9 @@ latency, then raise the timeout or the concurrency limit.
 
 ## Custom store errors
 
-- `TypeError: ... does not implement ProvenanceStore` means the store does not
-  subclass `ProvenanceStore`. Since stores are an abstract base class,
-  inheriting from it is required.
+- `TypeError: ... does not subclass any of: ...` from `runtime.register` means
+  the store does not subclass `ProvenanceStore`. `ProvenanceStore` is an
+  abstract base class, so a store must inherit from it.
 - `TypeError: Can't instantiate abstract class` means one of the six abstract
   methods is missing: `write`, `get`, `query`, `parents`, `children`, or
   `delete_run`.

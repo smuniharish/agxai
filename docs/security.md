@@ -18,7 +18,7 @@ protects by default and what a deployment must still decide.
   default `DELTA` mode. See [What can enter the record](#what-can-enter-the-record).
 - **No model reasoning requested.** Built-in explanations do not request or
   infer chain-of-thought. Applications must not put private reasoning into
-  captured state or other supplied values; the redactor cannot reliably
+  captured state, evidence, or other supplied values; the redactor cannot reliably
   identify arbitrary reasoning text.
 - **Tenant isolation.** Every record carries application, tenant, and run IDs,
   and store queries are scoped by them. By default a call's metadata cannot

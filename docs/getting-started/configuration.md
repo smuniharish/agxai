@@ -34,7 +34,10 @@ runtime.
 | `identity_metadata` | `REJECT` | Whether a call's metadata may set the run's application and tenant; see [Identity of a run](#identity-of-a-run). |
 | `llm_explanation_enabled` | `False` | Allows an LLM-backed explanation engine to run. See [LLM-phrased explanations](../guide/how-to/llm-explanations.md). |
 | `max_concurrency` | `32` | Instrumentation operations (writes, emits, policy checks, plugin calls) in flight at once, across all threads and event loops. |
-| `operation_timeout_seconds` | `10.0` | Upper bound for one operation, including the wait for a concurrency slot. |
+| `operation_timeout_seconds` | `10.0` | Async timeout for one operation, including the wait for a concurrency slot. It cannot interrupt work that blocks the event loop; see [Concurrency and timeouts](../architecture/runtime.md#concurrency-and-timeouts). |
+| `redact_emails` | `False` | Apply best-effort redaction to email addresses in captured text. |
+| `redact_phone_numbers` | `False` | Apply best-effort redaction to phone numbers in captured text. |
+| `redaction_patterns` | `()` | Additional trusted regular expressions whose matches are redacted; see [Redaction](../guide/concepts/policies.md#redaction). |
 
 ## Identity of a run
 

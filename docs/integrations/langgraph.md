@@ -139,8 +139,8 @@ are the natural place to record decisions; see the
 ## Overhead
 
 Instrumentation adds the callback handler and one record per node, state
-change, tool call, and retrieval. With the in-memory store and no observability
-backend, a five-node graph adds about 2 milliseconds per call on a typical
-laptop, synchronous or asynchronous. A remote store or exporter adds its own
-latency, which is bounded by `operation_timeout_seconds` and handled according
-to the [failure mode](../getting-started/configuration.md#failure-modes).
+change, tool call, and retrieval. The cost depends on your graph and machine;
+see [Benchmarks](../benchmarks.md) for measured results on a five-node graph
+and how to reproduce them. Calls to a remote store or exporter use the runtime's
+[async timeout](../architecture/runtime.md#concurrency-and-timeouts), and
+failures follow the [failure mode](../getting-started/configuration.md#failure-modes).

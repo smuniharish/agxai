@@ -124,8 +124,10 @@ Copy this checklist and keep it current:
   chain-of-thought.
 - **Keep the policy boundary.** Never weaken a disclosure policy, redaction,
   or capture setting to make a test or an export pass.
-- **Keep secrets out of records.** Redaction matches key names such as
-  `api_key` or `token`, not values. Reference people and documents by ID.
+- **Keep secrets out of records.** Redaction matches credential key names such
+  as `api_key` or `token`, plus obvious credential patterns in strings; it
+  does not recognize arbitrary secret values. Reference people and documents
+  by ID.
 
 ## Gotchas
 

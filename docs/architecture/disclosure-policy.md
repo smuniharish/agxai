@@ -23,8 +23,8 @@ applies to public documentation.
    dropped event is not added to the run's `Execution`, not written to the
    store, and not emitted. If the policy fails, the event is dropped.
 4. **Sinks.** Allowed events go to the store and the observability provider,
-   bounded by the concurrency limit and timeout, with failures handled by the
-   failure mode.
+   subject to the runtime's [concurrency limit and async timeout](runtime.md#concurrency-and-timeouts),
+   with failures handled by the failure mode.
 
 ## Disclosure boundary
 
@@ -72,7 +72,7 @@ applies to public documentation.
 - **Classify all sensitive inputs.** When a policy denies a field, the default
   `withhold_related=True` suppresses the complete explanation and prevents
   sending it to an LLM or custom engine. If a policy does not classify a value
-  as restricted, AGXAI cannot infer that it should be hidden. Explicitly
+  as restricted, agxai cannot infer that it should be hidden. Explicitly
   setting `withhold_related=False` opts back into partial disclosure, where
   paraphrases, arbitrary encodings, and semantic inference can remain. See
   [whole-explanation withholding](../guide/concepts/policies.md#whole-explanation-withholding).

@@ -61,7 +61,7 @@ basis of each decision as data and builds every explanation from those records.
 
     ---
 
-    LangGraph and LangChain are built in as an extra. Agno, CrewAI or your own
+    LangGraph and LangChain support ships as an optional extra. Agno, CrewAI or your own
     loop plug in through `FrameworkInstrumentor`; any database through
     `ProvenanceStore`.
 
