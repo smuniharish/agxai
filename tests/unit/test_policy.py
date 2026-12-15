@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from enum import Enum, IntEnum
 from pathlib import PurePosixPath
+from time import perf_counter
 from typing import cast
 from uuid import UUID
 
@@ -186,6 +187,22 @@ def test_mapping_keys_become_strings_and_credentials_are_withheld() -> None:
         "1": "one",
         "nested": {"token": REDACTED, "safe": True},
     }
+
+
+@pytest.mark.parametrize("key", ["Bearer Token", "Basic Auth"])
+def test_keys_rewritten_by_redaction_are_still_classified_as_sensitive(key: str) -> None:
+    cleaned = sanitize_mapping({key: "eyJhbGciOiJIUzI1NiJ9.e30.c2ln"})
+
+    assert list(cleaned.values()) == [REDACTED]
+
+
+@pytest.mark.parametrize("text", ["a." * 40000, "x@" + "a." * 40000], ids=["url", "email"])
+def test_redaction_scans_long_untrusted_text_in_linear_time(text: str) -> None:
+    # `\b`-anchored URL and email patterns took quadratic time here (CWE-1333).
+    started = perf_counter()
+    Redactor(redact_emails=True).value(text)
+
+    assert perf_counter() - started < 1
 
 
 def test_credentials_in_strings_urls_exceptions_and_object_representations_are_redacted() -> None:

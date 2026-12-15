@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import time
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -368,6 +369,48 @@ def test_llm_validation_accepts_text_blocks_and_rejects_non_text_blocks() -> Non
         LLMExplanationEngine._validate(AIMessage(content=[{"type": "image"}]))
     with pytest.raises(ValueError, match="non-text content block"):
         _block_text(object())
+
+
+@pytest.mark.parametrize(
+    "fence",
+    ["```JSON\n{}\n```", "  ```\n{}\n```  ", "```json{}```"],
+    ids=["uppercase-tag", "untagged-padded", "single-line"],
+)
+def test_llm_validation_unwraps_code_fence_variants(fence: str) -> None:
+    content = json.dumps({"summary": APPROVED_SUMMARY, "reasons": []})
+
+    draft = LLMExplanationEngine._validate(fence.replace("{}", content))
+
+    assert draft.summary == APPROVED_SUMMARY
+
+
+def test_llm_validation_rejects_an_unclosed_fence_in_linear_time() -> None:
+    # A backtracking fence regex took cubic time on this shape (CWE-1333).
+    hostile = "```json" + " " * 16000
+
+    started = time.perf_counter()
+    with pytest.raises(ValueError, match="valid JSON"):
+        LLMExplanationEngine._validate(hostile)
+
+    assert time.perf_counter() - started < 1
+
+
+def test_disclosure_checks_many_short_tokens_with_one_cached_pattern() -> None:
+    disclosure = _Disclosure(explanation_context())
+    disclosure.hidden_tokens.update(f"t{index}" for index in range(3000))
+
+    pattern = disclosure._tokens()
+    started = time.perf_counter()
+    for index in range(2000):
+        assert disclosure.safe(f"ordinary text {index}")
+
+    assert disclosure._tokens() is pattern
+    assert time.perf_counter() - started < 5
+    assert not disclosure.safe("value t2999 here")
+    assert disclosure.safe("value t29990 here")
+    disclosure.hidden_tokens.add("zz")
+    assert disclosure._tokens() is not pattern
+    assert not disclosure.safe("a zz b")
 
 
 def test_default_denials_are_applied_even_without_a_policy() -> None:

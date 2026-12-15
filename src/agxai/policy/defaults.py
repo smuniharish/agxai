@@ -83,9 +83,14 @@ _ASSIGNMENT = re.compile(
     r"""\[not captured\]|[^\s,;&"'<>]+)"""
 )
 _AUTH_SCHEME = re.compile(r"(?i)\b(bearer|basic)\s+([a-z0-9._~+/\-=]{4,})")
-_URL_PASSWORD = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^\s/:@]+:)([^@\s/]+)(@)")
+# The lookbehinds let a match start only at the beginning of a character run, so
+# scanning untrusted text stays linear (CWE-1333); `\b` allowed a start at every
+# word boundary, and each start rescanned the rest of the run.
+_URL_PASSWORD = re.compile(r"(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://[^\s/:@]+:)([^@\s/]+)(@)")
 _API_KEY = re.compile(r"(?i)\b(?:sk|pk)-[a-z0-9_-]{8,}\b")
-_EMAIL = re.compile(r"(?i)\b[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}\b")
+_EMAIL = re.compile(
+    r"(?i)(?<![a-z0-9.!#$%&'*+/=?^_`{|}~-])[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}\b"
+)
 _PHONE = re.compile(r"(?<!\w)(?:\+\d[\d .()-]{7,}\d|\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4})(?!\w)")
 
 
@@ -214,12 +219,19 @@ def _sanitize_mapping[Key](
     result: dict[str, JsonValue] = {}
     try:
         for key, item in value.items():
+            sensitive = False
             if isinstance(key, str | int | float | bool | UUID):
-                name = _redact_text(str(key), options)
+                raw = str(key)
+                name = _redact_text(raw, options)
+                # Classify the original key as well: redacting first can rewrite
+                # "Bearer Token" so it no longer looks sensitive (CWE-532).
+                sensitive = is_sensitive_key(raw)
             else:
                 name = f"<unsupported key: {type(key).__name__}>"
             result[name] = (
-                REDACTED if is_sensitive_key(name) else _sanitize(item, depth + 1, active, options)
+                REDACTED
+                if sensitive or is_sensitive_key(name)
+                else _sanitize(item, depth + 1, active, options)
             )
     except Exception:
         logger.warning("Could not sanitize a mapping; its contents were withheld")

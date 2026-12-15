@@ -45,7 +45,6 @@ _WITHHELD_NOTES = {
     "contributing_factors": "Contributing factors are withheld by policy.",
     "supporting_evidence": "Supporting evidence is withheld by policy.",
 }
-_JSON_FENCE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
 _DEFAULT_DENIED = frozenset({"private_memory", "raw_content", "content_reference"})
 _MAX_PROMPT_BYTES = 32768
 _MAX_OUTPUT_BYTES = 16384
@@ -53,6 +52,19 @@ _MAX_DISCLOSURE_TEXT = 65536
 _ENCODED_TOKEN = re.compile(r"(?<![\w+/-])[A-Za-z0-9+/_-]{8,}={0,2}(?![\w=+/-])")
 _ESCAPED_CHARACTER = re.compile(r"\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2})")
 type DraftText = Annotated[str, Field(min_length=1, max_length=4000)]
+
+
+def _unfence(content: str) -> str:
+    """Return the body of a Markdown code fence, or the content unchanged."""
+    # Untrusted model output must be parsed in linear time (CWE-1333): a
+    # backtracking fence regex let an unclosed fence stall the event loop.
+    text = content.strip()
+    if len(text) < 6 or not (text.startswith("```") and text.endswith("```")):
+        return content
+    body = text[3:-3]
+    if body[:4].lower() == "json":
+        body = body[4:]
+    return body.strip()
 
 
 def _decode_character(match: re.Match[str]) -> str:
@@ -144,6 +156,8 @@ class _Disclosure:
         self.hidden: set[str] = set()
         self.hidden_tokens: set[str] = set()
         self.hidden_compact: set[str] = set()
+        self._token_pattern: re.Pattern[str] | None = None
+        self._token_count = 0
         if self.denies("audience"):
             self._hide(str(context.audience))
         if self.denies("context"):
@@ -289,16 +303,24 @@ class _Disclosure:
             for item in value:
                 self._hide(item, short_tokens=short_tokens)
 
+    def _tokens(self) -> re.Pattern[str] | None:
+        # Compile all short tokens into one pattern, rebuilt only when the set
+        # grows: compiling a regex per token on every check let large captured
+        # metadata make rendering quadratic (CWE-407).
+        if len(self.hidden_tokens) != self._token_count:
+            self._token_count = len(self.hidden_tokens)
+            alternatives = "|".join(re.escape(token) for token in sorted(self.hidden_tokens))
+            self._token_pattern = re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)")
+        return self._token_pattern
+
     def safe(self, value: str) -> bool:
         """Check normalized and bounded decoded forms for known withheld values."""
+        tokens = self._tokens()
         for folded in _disclosure_forms(value):
             compact = "".join(character for character in folded if character.isalnum())
             if (
                 any(hidden in folded for hidden in self.hidden)
-                or any(
-                    re.search(rf"(?<!\w){re.escape(hidden)}(?!\w)", folded)
-                    for hidden in self.hidden_tokens
-                )
+                or (tokens is not None and tokens.search(folded) is not None)
                 or any(hidden in compact for hidden in self.hidden_compact)
             ):
                 return False
@@ -973,9 +995,8 @@ class LLMExplanationEngine(StructuredExplanationEngine):
         if isinstance(content, str):
             if len(content) > _MAX_OUTPUT_BYTES or len(content.encode("utf-8")) > _MAX_OUTPUT_BYTES:
                 raise ValueError("LLM explanation output exceeds the size limit")
-            fenced = _JSON_FENCE.match(content)
             try:
-                content = json.loads(fenced.group(1) if fenced else content)
+                content = json.loads(_unfence(content))
             except (json.JSONDecodeError, RecursionError) as exc:
                 raise ValueError("LLM explanation output must be valid JSON") from exc
         if isinstance(content, Mapping):
