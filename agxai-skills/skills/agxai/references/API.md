@@ -12,6 +12,7 @@ Names that start with an underscore are private. Full reference:
 - [Custom frameworks](#custom-frameworks)
 - [Recording](#recording)
 - [Configuration](#configuration)
+- [Callbacks](#callbacks)
 - [Instrumented graphs](#instrumented-graphs)
 - [Runs](#runs)
 - [Records](#records)
@@ -95,6 +96,8 @@ Providers and lifecycle:
 
 | Member | Purpose |
 | --- | --- |
+| `config` | The runtime's `XAIConfig`. |
+| `plugins` | The `PluginManager`; add a plugin with `runtime.plugins.add(plugin)`. |
 | `register(provider)` | Replace the provider of every capability the provider subclasses, for example `runtime.register(MyPolicy())`. |
 | `registry` | The `Registry`; `registry.require(ProvenanceStore)` returns the active store. |
 | `errors` | The last 100 instrumentation errors, newest last. |
@@ -108,14 +111,21 @@ Providers and lifecycle:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
+| `application_id` | `'application'` | The application every run is recorded under. |
+| `tenant_id` | `'default'` | The tenant every run is recorded under. |
+| `graph_id` | `'graph'` | The graph ID of runs whose call does not set `xai_graph_id`. |
+| `identity_metadata` | `IdentityMetadataMode.REJECT` | What `xai_application_id`/`xai_tenant_id` in call metadata may do: `REJECT` raises `ValueError` for another application or tenant, `IGNORE` uses the configured IDs, `TRUSTED` lets metadata your server builds choose. |
 | `capture_state` | `CaptureMode.DELTA` | How much of each node's state change is recorded. |
+| `custom_state_capture` | `None` | The `StateSelector` that `CUSTOM` mode requires; see [Callbacks](#callbacks). |
 | `capture_fields` | `frozenset()` | State keys recorded in `SELECTIVE` mode. |
 | `capture_checkpoints` | `True` | Read checkpointed threads' state to record checkpoints, static breakpoints, and `continuation_of`. |
 | `failure_mode` | `FailureMode.FAIL_OPEN` | What an instrumentation failure does. |
-| `identity_metadata` | `IdentityMetadataMode.REJECT` | What `xai_application_id`/`xai_tenant_id` in call metadata may do: `REJECT` raises `ValueError` for another application or tenant, `IGNORE` uses the configured IDs, `TRUSTED` lets metadata your server builds choose. |
 | `llm_explanation_enabled` | `False` | Allow a registered `LLMExplanationEngine` to run. |
 | `max_concurrency` | `32` | Instrumentation operations in flight at once. |
 | `operation_timeout_seconds` | `10.0` | Budget for one operation, including the wait for a slot. |
+| `redact_emails` | `False` | Also apply a best-effort e-mail address pattern to captured strings. |
+| `redact_phone_numbers` | `False` | Also apply a best-effort phone-number pattern to captured strings. |
+| `redaction_patterns` | `()` | Further trusted regular expressions whose matches are redacted. |
 
 Per-call identity comes from the LangChain config. Application and tenant are a
 namespace, not authentication: take them from authenticated server-side context
@@ -133,10 +143,26 @@ in `XAIConfig`, never from a caller's config.
 The graph receives the run ID in its config metadata under
 `RUN_ID_METADATA_KEY` (`"agxai_run_id"`).
 
+## Callbacks
+
+A function you give AGXAI receives one immutable request object:
+
+| Callback | Signature | Request |
+| --- | --- | --- |
+| `StateSelector` | `StateSelector(request: StateCaptureRequest) -> Mapping[str, Any]` | `StateCaptureRequest(*, before, after)`: the node's state before and after it ran, as read-only sanitized JSON. Return the mapping of fields to record. |
+| `AttributionRule` | `AttributionRule(request: AttributionRuleRequest) -> float` | `AttributionRuleRequest(*, factor, context)`: the `DecisionFactor` and its `ExplanationContext`. Return a finite real number; anything else raises `TypeError` or `ValueError` naming the factor. |
+
+Pass a `StateSelector` as `XAIConfig(capture_state=CaptureMode.CUSTOM,
+custom_state_capture=selector)`, and an `AttributionRule` as a value of
+`RuleBasedAttributionConfig(rules={"factor_name": rule})`.
+
 ## Instrumented graphs
 
-`InstrumentedGraph` returns exactly what the wrapped graph returns. One run is
-recorded per top-level call, and per input for batches:
+Create an `InstrumentedGraph` with `runtime.instrument(graph)` or
+`LangGraphInstrumentor(runtime).instrument(graph)`; `InstrumentedGraph()` raises
+`TypeError`, and its `runtime` is read-only. It returns exactly what the
+wrapped graph returns. One run is recorded per top-level call, and per input
+for batches:
 
 | Recorded | Not recorded |
 | --- | --- |
@@ -253,7 +279,7 @@ Configuration objects are immutable and validate their values when created.
 | `HybridAttribution` | `HybridAttribution(config=None)` | Default attribution engine |
 | `HybridAttributionConfig` | `HybridAttributionConfig(*, rule_based=None, evidence=None, rule_weight=0.5, evidence_weight=0.5, normalize=True)` | Weights are finite, non-negative, and not both zero |
 | `RuleBasedAttribution` | `RuleBasedAttribution(config=None)` | |
-| `RuleBasedAttributionConfig` | `RuleBasedAttributionConfig(*, rules={}, normalize=True)` | A rule is a finite constant or a function of the factor |
+| `RuleBasedAttributionConfig` | `RuleBasedAttributionConfig(*, rules={}, normalize=True)` | A rule is a finite constant or an `AttributionRule`; see [Callbacks](#callbacks) |
 | `EvidenceAttribution` | `EvidenceAttribution(config=None)` | |
 | `EvidenceAttributionConfig` | `EvidenceAttributionConfig(*, normalize=True)` | |
 | `StructuredExplanationEngine` | `StructuredExplanationEngine()` | Default explanation engine |

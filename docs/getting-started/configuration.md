@@ -155,9 +155,10 @@ after = {
 - `DELTA` records only changed keys.
 - `FULL` records every key, changed or not.
 - `SELECTIVE` records the changed keys among `capture_fields`.
-- `CUSTOM` records the mapping returned by the callable you pass to
+- `CUSTOM` records the mapping returned by the `StateSelector` you pass to
   `XAIConfig(capture_state=CaptureMode.CUSTOM, custom_state_capture=...)`;
-  `XAIConfig` rejects `CUSTOM` without a selector. It receives the state before and after
+  `XAIConfig` rejects `CUSTOM` without a selector. The selector is called with one
+  `StateCaptureRequest` whose `before` and `after` hold the state before and after
   the node as read-only JSON mappings (arrays are tuples), already sanitized.
   Here `risk_band` returned `{"risk_band": "high"}`.
 - `NONE` turns state capture off.

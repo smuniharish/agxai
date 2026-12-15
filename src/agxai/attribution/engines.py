@@ -10,6 +10,7 @@ same order.
 from __future__ import annotations
 
 import math
+import numbers
 from collections.abc import Callable, Mapping, Sequence
 from statistics import fmean
 from types import MappingProxyType
@@ -29,7 +30,20 @@ from ..core.models import (
 if TYPE_CHECKING:
     from uuid import UUID
 
-type Rule = Callable[[DecisionFactor, ExplanationContext], float]
+
+class AttributionRuleRequest(BaseModel):
+    """What an `AttributionRule` receives: one factor and the context it is scored in."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    factor: DecisionFactor = Field(description="The decision factor to score.")
+    context: ExplanationContext = Field(
+        description="The explanation context of the decision the factor belongs to."
+    )
+
+
+type AttributionRule = Callable[[AttributionRuleRequest], float]
+"""Score one factor: return a finite real number, signed like every contribution."""
 
 
 def _normalize(
@@ -53,11 +67,12 @@ class RuleBasedAttributionConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    rules: Mapping[str, float | Rule] = Field(
+    rules: Mapping[str, float | AttributionRule] = Field(
         default_factory=dict,
         description=(
-            "Per-factor rules keyed by factor name: a finite constant score, or a "
-            "callable ``(factor, context) -> float``. Stored read-only."
+            "Per-factor rules keyed by factor name: a finite constant score, or an "
+            "`AttributionRule` called with one `AttributionRuleRequest`. Stored "
+            "read-only."
         ),
     )
     normalize: bool = Field(
@@ -66,7 +81,9 @@ class RuleBasedAttributionConfig(BaseModel):
 
     @field_validator("rules", mode="after")
     @classmethod
-    def _freeze_rules(cls, rules: Mapping[str, float | Rule]) -> Mapping[str, float | Rule]:
+    def _freeze_rules(
+        cls, rules: Mapping[str, float | AttributionRule]
+    ) -> Mapping[str, float | AttributionRule]:
         for name, rule in rules.items():
             if not callable(rule) and not math.isfinite(rule):
                 raise ValueError(f"the constant rule for factor {name!r} must be finite")
@@ -76,17 +93,19 @@ class RuleBasedAttributionConfig(BaseModel):
 class RuleBasedAttribution(AttributionEngine):
     """Attribute a decision from its explicit `DecisionFactor`s.
 
-    Each factor is scored, in order of precedence, by a callable rule
-    ``(factor, context) -> float``, a constant rule, the factor's own
-    ``weight``, or ``1.0``. Rule-based scores carry no statistical confidence,
-    so ``AttributionResult.confidence`` is ``None``.
+    Each factor is scored, in order of precedence, by an `AttributionRule`
+    called with one `AttributionRuleRequest`, a constant rule, the factor's own
+    ``weight``, or ``1.0``. A rule must return a finite real number; anything
+    else raises ``TypeError`` or ``ValueError`` naming the factor, and an
+    exception the rule raises propagates unchanged. Rule-based scores carry no
+    statistical confidence, so ``AttributionResult.confidence`` is ``None``.
     """
 
     def __init__(self, config: RuleBasedAttributionConfig | None = None) -> None:
         self.config = config or RuleBasedAttributionConfig()
 
     @property
-    def rules(self) -> Mapping[str, float | Rule]:
+    def rules(self) -> Mapping[str, float | AttributionRule]:
         """The configured per-factor rules (read-only)."""
         return self.config.rules
 
@@ -117,7 +136,12 @@ class RuleBasedAttribution(AttributionEngine):
     ) -> AttributionContribution:
         rule = self.rules.get(factor.name)
         if callable(rule):
-            score = rule(factor, context)
+            score = rule(AttributionRuleRequest(factor=factor, context=context))
+            if isinstance(score, bool) or not isinstance(score, numbers.Real):
+                raise TypeError(
+                    f"attribution rule for factor {factor.name!r} returned "
+                    f"{type(score).__name__}, not a real number"
+                )
         elif rule is not None:
             score = rule
         elif factor.weight is not None:

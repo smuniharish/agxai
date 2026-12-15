@@ -7,7 +7,7 @@ import contextlib
 import logging
 from concurrent.futures import FIRST_COMPLETED, wait
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, Self, overload
 from uuid import UUID
 
 from langchain_core.runnables.config import (
@@ -32,6 +32,7 @@ from agxai.runtime.runtime import (
     FinishRunRequest,
     XAIInstrumentationError,
 )
+from agxai.runtime.runtime import XAIRuntime as _XAIRuntime
 
 from .callbacks import _AsyncXAICallbackHandler, _XAICallbackHandler
 
@@ -149,15 +150,35 @@ class InstrumentedGraph[Input, Output]:
     ``update_state``, ``get_graph``, ...) is proxied to the wrapped graph
     without instrumentation; `with_config` returns a new instrumented proxy.
 
-    Create one with `XAIRuntime.instrument`. The constructor pairs the graph
-    with the runtime that records it and is the one documented exception to
-    the single-object rule for constructors; the Runnable methods keep the
-    signatures LangChain defines.
+    Create one with `XAIRuntime.instrument` or `LangGraphInstrumentor.instrument`;
+    calling ``InstrumentedGraph()`` directly raises ``TypeError``, so every proxy
+    is bound to the runtime that records it, and `runtime` is read-only. The
+    Runnable methods keep the signatures LangChain defines.
     """
 
-    def __init__(self, graph: Runnable[Input, Output], runtime: XAIRuntime) -> None:
-        self.__wrapped__ = graph
-        self.runtime = runtime
+    __wrapped__: Runnable[Input, Output]
+    _runtime: XAIRuntime
+
+    def __init__(self) -> None:
+        raise TypeError(
+            "InstrumentedGraph cannot be constructed directly; use "
+            "XAIRuntime.instrument(graph) or LangGraphInstrumentor(runtime).instrument(graph)"
+        )
+
+    @classmethod
+    def _bind(cls, graph: Runnable[Input, Output], runtime: XAIRuntime) -> Self:
+        """Pair ``graph`` with ``runtime``; the factory behind ``instrument``."""
+        if not isinstance(runtime, _XAIRuntime):
+            raise TypeError(f"runtime must be an XAIRuntime, not {type(runtime).__name__}")
+        proxy = object.__new__(cls)  # __init__ refuses construction outside this factory
+        proxy.__wrapped__ = graph
+        proxy._runtime = runtime
+        return proxy
+
+    @property
+    def runtime(self) -> XAIRuntime:
+        """The runtime that records this graph's calls."""
+        return self._runtime
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.__wrapped__, name)
@@ -166,7 +187,7 @@ class InstrumentedGraph[Input, Output]:
         self, config: RunnableConfig | None = None, **kwargs: Any
     ) -> InstrumentedGraph[Input, Output]:
         """Return an instrumented proxy of ``graph.with_config(...)``."""
-        return type(self)(self.__wrapped__.with_config(config, **kwargs), self.runtime)
+        return type(self)._bind(self.__wrapped__.with_config(config, **kwargs), self.runtime)
 
     def invoke(self, input: Input, config: RunnableConfig | None = None, **kwargs: Any) -> Output:
         """Run the graph synchronously and record the run."""

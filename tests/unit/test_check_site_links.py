@@ -130,8 +130,9 @@ def test_markdown_links_resolve_files_and_directories(checker: ModuleType, tmp_p
     root = write(
         tmp_path,
         {
-            "docs/page.md": "",
+            "docs/page.md": "# Intro\n",
             "README.md": (
+                "## Here\n"
                 "[dir](docs) [file](docs/page.md#intro) ![img](missing.png) "
                 "[web](https://example.com) [anchor](#here) [gone](<no such.md>)\n"
                 "```\n[fenced](ignored.md)\n```\n`[inline](ignored.md)`\n"
@@ -176,3 +177,138 @@ def test_the_repository_markdown_excludes_the_site_sources(checker: ModuleType) 
 
     assert "README.md" in files
     assert not files & {"docs", "site", ".venv", "node_modules"}
+
+
+@pytest.mark.parametrize(
+    ("srcset", "urls"),
+    [
+        ("a.png", ["a.png"]),
+        ("a.png 1x, b.png 2x", ["a.png", "b.png"]),
+        ("a.png 320w,b.png 640w", ["a.png", "b.png"]),
+        ("  a.png  1.5x ,\n\tb.png\t2x  ", ["a.png", "b.png"]),
+        ("a.png, b.png", ["a.png", "b.png"]),
+        ("a,b.png 1x", ["a,b.png"]),
+        ("data:image/png;base64,AAAA 1x, b.png 2x", ["data:image/png;base64,AAAA", "b.png"]),
+        ("data:image/svg+xml,%3Csvg%3E, b.png 2x", ["data:image/svg+xml,%3Csvg%3E", "b.png"]),
+        ("a.png (min-width: 1px, other) 1x, b.png 2x", ["a.png", "b.png"]),
+        (",, a.png 1x,,", ["a.png"]),
+        ("", []),
+    ],
+)
+def test_srcset_candidates_follow_the_html_parsing_rules(
+    checker: ModuleType, srcset: str, urls: list[str]
+) -> None:
+    assert checker.srcset_urls(srcset) == urls
+
+
+def test_a_srcset_data_url_does_not_hide_a_missing_candidate(
+    checker: ModuleType, tmp_path: Path
+) -> None:
+    markup = (
+        '<img src="assets/logo.png" srcset="data:image/png;base64,AA,BB 1x, assets/gone.png 2x">'
+    )
+    site = write(tmp_path, {**SITE, "page.html": markup})
+
+    assert checker.broken_links(site, "/docs/") == ["page.html: missing img srcset assets/gone.png"]
+
+
+def test_root_relative_markdown_links_resolve_against_the_repository_root(
+    checker: ModuleType, tmp_path: Path
+) -> None:
+    root = write(
+        tmp_path,
+        {
+            "docs/guide/README.md": "# Guide\n## Set up\n## Set up\n",
+            "assets/logo.png": "png",
+            "skills/x/SKILL.md": (
+                "[ok](/docs/guide/) [anchor](/docs/guide/#set-up-1) ![img](/assets/logo.png)\n"
+                "[gone](/docs/missing.md) [bad anchor](/docs/guide/README.md#absent)\n"
+                "[escape](/../outside.md)\n"
+            ),
+        },
+    )
+
+    assert checker.broken_markdown_links(root, [root / "skills/x/SKILL.md"]) == [
+        "skills/x/SKILL.md: missing markdown link /docs/missing.md",
+        "skills/x/SKILL.md: missing anchor in markdown link /docs/guide/README.md#absent",
+        "skills/x/SKILL.md: missing markdown link /../outside.md",
+    ]
+
+
+def test_raw_html_in_markdown_is_checked(checker: ModuleType, tmp_path: Path) -> None:
+    root = write(
+        tmp_path,
+        {
+            "logo.png": "png",
+            "README.md": (
+                '<a id="top"></a>\n'
+                '<a href="#top"><img src="logo.png" srcset="logo.png 1x, logo@2x.png 2x"></a>\n'
+                '<a href="docs/"><img src="gone.svg" class="off-glb"></a>\n'
+                '```html\n<img src="fenced.png">\n```\n'
+            ),
+        },
+    )
+
+    assert checker.broken_markdown_links(root, [root / "README.md"]) == [
+        "README.md: missing img srcset logo@2x.png",
+        "README.md: missing a href docs/",
+        "README.md: missing img src gone.svg",
+    ]
+
+
+def test_markdown_anchors_follow_github_heading_slugs(checker: ModuleType) -> None:
+    text = (
+        "# AGXAI: Explainable AI\n"
+        "## `XAIConfig` options\n"
+        "## [Link](x.md) text_with_underscores\n"
+        "## Repeat\n## Repeat\n"
+        "```\n# not a heading\n```\n"
+        '<a name="legacy"></a>\n'
+    )
+
+    assert checker.markdown_anchors(text) == {
+        "agxai-explainable-ai",
+        "xaiconfig-options",
+        "link-text_with_underscores",
+        "repeat",
+        "repeat-1",
+        "legacy",
+    }
+
+
+def test_links_to_the_configured_site_url_are_checked_offline(
+    checker: ModuleType, tmp_path: Path
+) -> None:
+    site = write(
+        tmp_path / "site",
+        {**SITE, "page.html": '<a href="https://Docs.example/docs/nowhere/">x</a>'},
+    )
+    root = write(
+        tmp_path / "repo",
+        {
+            "README.md": (
+                "[ok](https://docs.example/docs/guide/#setup) "
+                "[gone](https://docs.example/docs/missing/) "
+                "[anchor](https://docs.example/docs/guide/#absent) "
+                "[other host](https://elsewhere.example/docs/missing/) "
+                "[host root](https://docs.example/) [no base](https://docs.example/docsx/)\n"
+            )
+        },
+    )
+    origin = "https://docs.example/docs/"
+
+    assert checker.broken_links(site, "/docs/", origin) == [
+        "page.html: missing a href https://Docs.example/docs/nowhere/"
+    ]
+    assert checker.broken_markdown_links(root, [root / "README.md"], site, "/docs/", origin) == [
+        "README.md: missing markdown link https://docs.example/docs/missing/",
+        "README.md: missing anchor in markdown link https://docs.example/docs/guide/#absent",
+    ]
+
+
+def test_site_url_comes_from_the_config(checker: ModuleType, tmp_path: Path) -> None:
+    config = tmp_path / "zensical.toml"
+    config.write_text('[project]\nsite_url = "https://host/en/latest/"\n', encoding="utf-8")
+
+    assert checker.site_url(config) == "https://host/en/latest/"
+    assert checker.site_url(tmp_path / "absent.toml") is None

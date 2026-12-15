@@ -19,7 +19,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, InstanceOf
 
 from agxai.attribution import HybridAttribution
-from agxai.config import XAIConfig
+from agxai.config import StateCaptureRequest, XAIConfig
 from agxai.core._operations import (
     operation_is_active,
     operation_scope,
@@ -111,7 +111,7 @@ from agxai.policy import (
 )
 from agxai.storage import InMemoryProvenanceStore, StoreFilter
 
-from .registry import Registry
+from .registry import AnyProvider, Registry
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping
@@ -714,7 +714,7 @@ class XAIRuntime:
         active = _active_run.get()
         return active[1] if active is not None and active[0] is self else None
 
-    def register[Provider](self, provider: Provider) -> Provider:
+    def register[Provider: AnyProvider](self, provider: Provider) -> Provider:
         """Register a provider for every capability base class it subclasses.
 
         The capabilities are `ProvenanceStore`, `ObservabilityProvider`,
@@ -1870,7 +1870,7 @@ class XAIRuntime:
         # XAIConfig rejects CaptureMode.CUSTOM without a selector.
         capture = cast("StateSelector", self.config.custom_state_capture)
         try:
-            return capture(before, after)
+            return capture(StateCaptureRequest(before=before, after=after))
         except Exception as error:
             self._handle_failure(error)
             return None

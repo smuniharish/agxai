@@ -16,7 +16,7 @@ from agxai import (
 )
 from agxai.core import ExecutionFailedEvent
 from agxai.core.inputs import EvidenceInput
-from agxai.integrations.langgraph import InstrumentedGraph
+from agxai.integrations.langgraph import InstrumentedGraph, LangGraphInstrumentor
 from tests.helpers import FailingStore, State, executions, linear_graph
 
 
@@ -323,6 +323,25 @@ def test_instrument_reuses_its_own_wrapper_and_rewraps_another_runtimes() -> Non
     assert rewrapped is not wrapped
     assert rewrapped.runtime is second
     assert rewrapped.__wrapped__ is compiled
+
+
+def test_an_instrumented_graph_can_only_be_created_through_a_runtime_factory() -> None:
+    runtime = make_runtime()
+    compiled = linear_graph(("inc", increment))
+
+    with pytest.raises(TypeError, match=r"XAIRuntime\.instrument"):
+        InstrumentedGraph()
+    with pytest.raises(TypeError):
+        InstrumentedGraph(compiled, runtime)  # pyrefly: ignore[bad-argument-count]
+    with pytest.raises(TypeError, match="must be an XAIRuntime"):
+        InstrumentedGraph._bind(compiled, object())  # pyrefly: ignore[bad-argument-type]
+
+    from_instrumentor = LangGraphInstrumentor(runtime).instrument(compiled)
+    assert isinstance(from_instrumentor, InstrumentedGraph)
+    assert from_instrumentor.runtime is runtime
+    assert from_instrumentor.invoke({"count": 1}) == {"count": 2}
+    with pytest.raises(AttributeError):
+        from_instrumentor.runtime = XAIRuntime()  # pyrefly: ignore[read-only]
 
 
 class PlainIterables(Runnable[Any, int]):

@@ -1,6 +1,8 @@
 """Deterministic attribution engines."""
 
 from .engines import (
+    AttributionRule,
+    AttributionRuleRequest,
     EvidenceAttribution,
     EvidenceAttributionConfig,
     HybridAttribution,
@@ -10,6 +12,8 @@ from .engines import (
 )
 
 __all__ = [
+    "AttributionRule",
+    "AttributionRuleRequest",
     "EvidenceAttribution",
     "EvidenceAttributionConfig",
     "HybridAttribution",

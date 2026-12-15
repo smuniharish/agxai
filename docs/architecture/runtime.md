@@ -150,9 +150,9 @@ Every provider call (store write, event emit, capture-policy check, exposure
 policy, attribution, explanation, plugin delivery) is one *operation*.
 
 - At most `max_concurrency` operations run at once across the runtime's threads
-  and event loops. Operations over the limit wait their turn in arrival order.
-- Each operation has one budget of `operation_timeout_seconds`. Waiting its
-  turn and running both count against it, so a saturated or slow backend
+  and event loops. Operations over the limit wait until capacity is free.
+- Each operation has one budget of `operation_timeout_seconds`. Waiting for
+  capacity and running both count against it, so a saturated or slow backend
   surfaces as a `TimeoutError` instead of a stalled graph.
 - Cancel operations before stopping their event loops.
 - Events recorded in one run have a total order, even when they are recorded

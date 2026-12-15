@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import ast
+import collections.abc
 import dataclasses
+import enum
 import inspect
 import json
 import re
 import subprocess
 import sys
 import tomllib
+import typing
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -260,6 +263,329 @@ def test_the_contract_comparison_normalizes_self_and_object_init() -> None:
     assert contract_problems("DefaultPolicyProvider", "", agxai.DefaultPolicyProvider) == []
     assert contract_problems("emit", "event", agxai.ObservabilityProvider.emit) == []
     assert contract_problems("StoreFilter", "application_id", agxai.StoreFilter) != []
+
+
+def _rows(section: str, header: str) -> list[list[str]]:
+    """The body rows of the table with ``header`` in ``section``, as stripped cells."""
+    lines = section.splitlines()
+    start = lines.index(header)
+    rows = []
+    for line in lines[start + 2 :]:
+        if not line.startswith("|"):
+            break
+        rows.append([cell.strip() for cell in line.strip().strip("|").split(" | ")])
+    return rows
+
+
+def _code(cell: str) -> str:
+    return cell.split("`")[1]
+
+
+def _split_call(text: str) -> tuple[str, str | None, str | None]:
+    """Split ``name(inner) -> result`` with balanced parentheses."""
+    if "(" not in text:
+        return text.strip(), None, None
+    name, _, rest = text.partition("(")
+    depth = 1
+    for index, char in enumerate(rest):
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth == 0:
+            inner, tail = rest[:index], rest[index + 1 :].strip()
+            return name.strip(), inner, tail.removeprefix("->").strip() or None
+    raise AssertionError(f"unbalanced parentheses in {text!r}")
+
+
+def _annotation(parameter: inspect.Parameter) -> str:
+    annotation = parameter.annotation
+    return annotation if isinstance(annotation, str) else getattr(annotation, "__name__", "")
+
+
+def _base(type_text: str) -> str:
+    return type_text.split("[")[0].strip()
+
+
+def _runtime_public_members() -> set[str]:
+    runtime = agxai.XAIRuntime()
+    return {name for name in dir(agxai.XAIRuntime) if not name.startswith("_")} | {
+        name for name in vars(runtime) if not name.startswith("_")
+    }
+
+
+def _runtime_row_problems(cell: str, fields_cell: str | None) -> tuple[str, list[str]]:
+    name, inner, result = _split_call(_code(cell))
+    runtime_type, problems = agxai.XAIRuntime, []
+    if name not in _runtime_public_members():
+        return name, [f"{name}: documented runtime member does not exist"]
+    member = inspect.getattr_static(runtime_type, name, None)
+    if not inspect.isfunction(member):
+        if inner is not None:
+            problems.append(f"{name}: documented as a call but is an attribute")
+        return name, problems
+    if inner is None:
+        return name, [f"{name}: documented as an attribute but is a method"]
+    signature = inspect.signature(member)
+    actual = list(signature.parameters.values())[1:]
+    request = re.fullmatch(r"([A-Z]\w*)(?:\((.*)\))?", inner.strip(), re.DOTALL)
+    if request:
+        model_name, fields = request.groups()
+        if len(actual) != 1 or _annotation(actual[0]) != model_name:
+            problems.append(f"{name}: takes {[_annotation(p) for p in actual]}, not {model_name}")
+        model = getattr(agxai, model_name, None)
+        if not (isinstance(model, type) and issubclass(model, BaseModel)):
+            problems.append(f"{name}: {model_name} is not a public request model")
+        else:
+            if fields is not None:
+                written = {item.name for item in _documented_parameters(fields)}
+            elif fields_cell is not None:
+                written = {
+                    _split_call(code)[0].partition("=")[0] for code in fields_cell.split("`")[1::2]
+                }
+            else:
+                written = set(model.model_fields)
+            if written != set(model.model_fields):
+                problems.append(
+                    f"{name}: {model_name} fields are {sorted(model.model_fields)}, "
+                    f"documented {sorted(written)}"
+                )
+    else:
+        written = [item.strip() for item in inner.split(",") if item.strip()]
+        if [item.partition(":")[0].strip() for item in written] != [p.name for p in actual]:
+            problems.append(
+                f"{name}: parameters are {[p.name for p in actual]}, documented {inner!r}"
+            )
+        for item, parameter in zip(written, actual, strict=False):
+            documented_type = item.partition(":")[2].strip()
+            if documented_type and _base(documented_type) != _base(_annotation(parameter)):
+                problems.append(f"{name}: {parameter.name!r} is {_annotation(parameter)}")
+    returned = signature.return_annotation
+    if result is not None and _base(result) != _base(str(returned)):
+        problems.append(f"{name}: returns {returned}, documented {result}")
+    return name, problems
+
+
+def runtime_reference_problems(text: str) -> list[str]:
+    """Every difference between the documented runtime members and `XAIRuntime`."""
+    problems, documented = [], set()
+    tables = (
+        (_section(text, "## Runtime"), "| Member | Purpose |"),
+        (_section(text, "## Recording"), "| Method | Request model fields | Records |"),
+        (_section(text, "## Recording"), "| Method | Purpose |"),
+        (_section(text, "## Recording"), "| Member | Purpose |"),
+    )
+    for section, header in tables:
+        with_fields = "Request model fields" in header
+        for row in _rows(section, header):
+            name, found = _runtime_row_problems(row[0], row[1] if with_fields else None)
+            documented.add(name)
+            problems += found
+    problems += [
+        f"{name}: undocumented runtime member"
+        for name in sorted(_runtime_public_members() - documented)
+    ]
+    return problems
+
+
+def _default_text(value: object) -> str:
+    if isinstance(value, enum.Enum):
+        return f"{type(value).__name__}.{value.name}"
+    if isinstance(value, frozenset) and not value:
+        return "frozenset()"
+    return repr(value)
+
+
+def configuration_reference_problems(text: str) -> list[str]:
+    """Every field of `XAIConfig` is documented once, with its exact default."""
+    rows = _rows(_section(text, "## Configuration"), "| Field | Default | Meaning |")
+    written = {_code(row[0]): _code(row[1]) for row in rows}
+    fields = agxai.XAIConfig.model_fields
+    problems = [f"XAIConfig: undocumented field {name!r}" for name in fields.keys() - written]
+    problems += [
+        f"XAIConfig: documented field {name!r} does not exist" for name in written.keys() - fields
+    ]
+    for name in fields.keys() & written.keys():
+        real = _default_text(fields[name].get_default(call_default_factory=True))
+        if written[name] != real:
+            problems.append(f"XAIConfig: {name!r} defaults to {real}, documented {written[name]}")
+    return problems
+
+
+def _type_text(value: object) -> str:
+    if value is typing.Any:
+        return "Any"
+    origin = typing.get_origin(value)
+    if origin is not None:
+        return (
+            f"{origin.__name__}[{', '.join(_type_text(item) for item in typing.get_args(value))}]"
+        )
+    return getattr(value, "__name__", repr(value))
+
+
+def _callback_aliases() -> dict[str, typing.TypeAliasType]:
+    return {
+        name: value
+        for name in agxai.__all__
+        if isinstance(value := getattr(agxai, name), typing.TypeAliasType)
+        and typing.get_origin(value.__value__) is collections.abc.Callable
+    }
+
+
+def callback_reference_problems(text: str) -> list[str]:
+    """Every AGXAI callback alias is documented with its one request and its result."""
+    problems, documented = [], set()
+    for row in _rows(_section(text, "## Callbacks"), "| Callback | Signature | Request |"):
+        name = _code(row[0])
+        documented.add(name)
+        alias = _callback_aliases().get(name)
+        if alias is None:
+            problems.append(f"{name}: documented callback does not exist")
+            continue
+        arguments, returned = typing.get_args(alias.__value__)
+        _, inner, result = _split_call(_code(row[1]))
+        written = [
+            item.partition(":")[2].strip() for item in (inner or "").split(",") if item.strip()
+        ]
+        actual = [_type_text(item) for item in arguments]
+        if written != actual:
+            problems.append(f"{name}: takes {actual}, documented {written}")
+        if result != _type_text(returned):
+            problems.append(f"{name}: returns {_type_text(returned)}, documented {result}")
+        request_name, fields, _ = _split_call(_code(row[2]))
+        request = getattr(agxai, request_name, None)
+        if len(arguments) != 1 or request is not arguments[0]:
+            problems.append(f"{name}: the request is not {request_name}")
+        else:
+            problems += contract_problems(request_name, fields or "", request)
+    problems += [
+        f"{name}: undocumented callback" for name in sorted(_callback_aliases().keys() - documented)
+    ]
+    return problems
+
+
+API_REFERENCE = CORE / "references" / "API.md"
+
+
+def test_the_runtime_members_match_the_code_exactly() -> None:
+    assert runtime_reference_problems(API_REFERENCE.read_text(encoding="utf-8")) == []
+
+
+def test_every_configuration_field_and_default_is_documented_exactly() -> None:
+    assert configuration_reference_problems(API_REFERENCE.read_text(encoding="utf-8")) == []
+
+
+def test_every_callback_contract_is_documented_exactly() -> None:
+    text = API_REFERENCE.read_text(encoding="utf-8")
+    assert callback_reference_problems(text) == []
+    assert set(_callback_aliases()) == {"AttributionRule", "StateSelector"}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "problem"),
+    [
+        pytest.param(
+            "`start_run(StartRunRequest(context=None, continuation_of=None)) -> Run`",
+            "`start_run(StartRunRequest(context=None)) -> Run`",
+            "StartRunRequest fields are",
+            id="missing-request-field",
+        ),
+        pytest.param(
+            "`start_run(StartRunRequest(context=None, continuation_of=None)) -> Run`",
+            "`start_run(RunRequest(context=None, continuation_of=None)) -> Run`",
+            "not RunRequest",
+            id="wrong-request-model",
+        ),
+        pytest.param(
+            "`activate_run(run)`", "`activate_run(run, token)`", "parameters are", id="stale-params"
+        ),
+        pytest.param(
+            "`explain(context: ExplanationContext) -> Explanation`",
+            "`explain(context: Decision) -> Explanation`",
+            "'context' is ExplanationContext",
+            id="wrong-annotation",
+        ),
+        pytest.param(
+            "`attribute(context) -> AttributionResult`",
+            "`attribute(context) -> Explanation`",
+            "returns AttributionResult",
+            id="wrong-result",
+        ),
+        pytest.param("| `flush()` |", "| `flush_all()` |", "does not exist", id="stale-member"),
+        pytest.param(
+            "| `close()` |", "| `errors` |", "close: undocumented runtime member", id="undocumented"
+        ),
+        pytest.param(
+            "`record_memory(MemoryInput)` | `memory_id`, ",
+            "`record_memory(MemoryInput)` | ",
+            "MemoryInput fields are",
+            id="missing-record-field",
+        ),
+    ],
+)
+def test_a_stale_runtime_reference_fails_validation(old: str, new: str, problem: str) -> None:
+    text = API_REFERENCE.read_text(encoding="utf-8")
+    assert old in text
+    problems = runtime_reference_problems(text.replace(old, new, 1))
+    assert any(problem in item for item in problems), problems
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "problem"),
+    [
+        pytest.param(
+            "| `redact_emails` |",
+            "| `redact_mail` |",
+            "undocumented field 'redact_emails'",
+            id="undocumented",
+        ),
+        pytest.param(
+            "| `max_concurrency` | `32` |",
+            "| `max_concurrency` | `16` |",
+            "defaults to 32",
+            id="default",
+        ),
+        pytest.param(
+            "| `graph_id` | `'graph'` |",
+            "| `graph` | `'graph'` |",
+            "'graph' does not exist",
+            id="stale",
+        ),
+    ],
+)
+def test_a_stale_configuration_reference_fails_validation(old: str, new: str, problem: str) -> None:
+    text = API_REFERENCE.read_text(encoding="utf-8")
+    assert old in text
+    problems = configuration_reference_problems(text.replace(old, new, 1))
+    assert any(problem in item for item in problems), problems
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "problem"),
+    [
+        pytest.param(
+            "`StateSelector(request: StateCaptureRequest) -> Mapping[str, Any]`",
+            "`StateSelector(before: Mapping, after: Mapping) -> Mapping[str, Any]`",
+            "StateSelector: takes ['StateCaptureRequest']",
+            id="multi-argument",
+        ),
+        pytest.param(
+            "`AttributionRuleRequest(*, factor, context)`",
+            "`AttributionRuleRequest(*, factor)`",
+            "undocumented parameter 'context'",
+            id="request-field",
+        ),
+        pytest.param("-> float` |", "-> int` |", "returns float", id="result"),
+        pytest.param(
+            "| `AttributionRule` |",
+            "| `ScoreRule` |",
+            "AttributionRule: undocumented callback",
+            id="undocumented",
+        ),
+    ],
+)
+def test_a_stale_callback_reference_fails_validation(old: str, new: str, problem: str) -> None:
+    text = API_REFERENCE.read_text(encoding="utf-8")
+    assert old in text
+    problems = callback_reference_problems(text.replace(old, new, 1))
+    assert any(problem in item for item in problems), problems
 
 
 async def test_the_api_reference_describes_shared_immutable_records() -> None:

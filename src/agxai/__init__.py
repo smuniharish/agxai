@@ -4,6 +4,8 @@ import logging
 from importlib.metadata import PackageNotFoundError, version
 
 from .attribution import (
+    AttributionRule,
+    AttributionRuleRequest,
     EvidenceAttribution,
     EvidenceAttributionConfig,
     HybridAttribution,
@@ -11,7 +13,7 @@ from .attribution import (
     RuleBasedAttribution,
     RuleBasedAttributionConfig,
 )
-from .config import XAIConfig
+from .config import StateCaptureRequest, StateSelector, XAIConfig
 from .core import (
     AttributionEngine,
     AttributionResult,
@@ -108,6 +110,8 @@ __all__ = [
     "RUN_ID_METADATA_KEY",
     "AttributionEngine",
     "AttributionResult",
+    "AttributionRule",
+    "AttributionRuleRequest",
     "Audience",
     "CanonicalEvent",
     "CaptureMode",
@@ -182,7 +186,9 @@ __all__ = [
     "SourceReference",
     "SourceReferenceInput",
     "StartRunRequest",
+    "StateCaptureRequest",
     "StateDeltaInput",
+    "StateSelector",
     "StateTransition",
     "StoreFilter",
     "StructuredExplanationEngine",

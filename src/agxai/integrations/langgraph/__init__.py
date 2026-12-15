@@ -28,7 +28,7 @@ class LangGraphInstrumentor[Input, Output](
             if target.runtime is self.runtime:
                 return target
             target = target.__wrapped__
-        return InstrumentedGraph(target, self.runtime)
+        return InstrumentedGraph._bind(target, self.runtime)
 
 
 __all__ = ["InstrumentedGraph", "LangGraphInstrumentor"]

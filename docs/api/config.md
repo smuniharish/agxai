@@ -13,3 +13,10 @@ runtime = XAIRuntime(
 ```
 
 ::: agxai.config.XAIConfig
+
+## Custom state capture
+
+With `CaptureMode.CUSTOM`, `custom_state_capture` is a `StateSelector`: it
+receives one `StateCaptureRequest` and returns the mapping to record.
+
+::: agxai.config.StateCaptureRequest

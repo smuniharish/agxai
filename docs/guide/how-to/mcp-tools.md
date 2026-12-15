@@ -93,12 +93,12 @@ Payloads can enter the record in three ways:
 Choose a capture mode that leaves `messages` out:
 
 ```python
-def tool_calls(before, after):
+def tool_calls(request: StateCaptureRequest):
     # Keep the names of the tools the agent called, not their arguments or results.
     return {
         "tool_calls": [
             call["name"]
-            for message in after.get("messages", ())
+            for message in request.after.get("messages", ())
             for call in message.get("tool_calls", ())
         ]
     }

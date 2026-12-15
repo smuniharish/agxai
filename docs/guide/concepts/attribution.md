@@ -106,7 +106,7 @@ runtime.register(
             rule_based=RuleBasedAttribution(
                 RuleBasedAttributionConfig(
                     rules={
-                        "fraud_risk_score": lambda factor, context: float(factor.value),
+                        "fraud_risk_score": lambda request: float(request.factor.value),
                         "customer_tenure_years": -0.3,
                     }
                 )

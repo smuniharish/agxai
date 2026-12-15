@@ -40,6 +40,7 @@ from agxai import (
     RunInterrupt,
     SourceReferenceInput,
     StartRunRequest,
+    StateCaptureRequest,
     StructuredExplanationEngine,
     ToolStatus,
     XAIConfig,
@@ -772,7 +773,7 @@ async def test_custom_capture_uses_the_callable_and_honors_failure_modes() -> No
     runtime = XAIRuntime(
         XAIConfig(
             capture_state=CaptureMode.CUSTOM,
-            custom_state_capture=lambda before, after: {"score": after["score"]},
+            custom_state_capture=lambda request: {"score": request.after["score"]},
         )
     )
     run = await runtime.start_run(StartRunRequest())
@@ -785,7 +786,7 @@ async def test_custom_capture_uses_the_callable_and_honors_failure_modes() -> No
     assert transition is not None
     assert [(c.path, c.before, c.after) for c in transition.changes] == [("score", 1, 2)]
 
-    def broken(before, after):
+    def broken(request: StateCaptureRequest) -> Mapping[str, Any]:
         raise KeyError("missing")
 
     open_runtime = XAIRuntime(
@@ -2308,8 +2309,8 @@ async def test_selective_capture_records_only_changed_named_fields(before, updat
 async def test_custom_capture_records_what_the_selector_returns_when_it_changed(
     before, after, chosen
 ) -> None:
-    def select(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any]:
-        return {key: new.get(key, -1) for key in chosen}
+    def select(request: StateCaptureRequest) -> dict[str, Any]:
+        return {key: request.after.get(key, -1) for key in chosen}
 
     runtime = XAIRuntime(XAIConfig(capture_state=CaptureMode.CUSTOM, custom_state_capture=select))
     run = await runtime.start_run(StartRunRequest())
@@ -2319,7 +2320,7 @@ async def test_custom_capture_records_what_the_selector_returns_when_it_changed(
             StateDeltaInput(node_id="node", before=before, after=after)
         )
 
-    selected = select(before, after)
+    selected = select(StateCaptureRequest(before=before, after=after))
     expected = {
         key: (before.get(key), value)
         for key, value in selected.items()
@@ -2637,10 +2638,12 @@ async def test_explain_decision_requires_a_decision_recorded_in_the_run() -> Non
 
 async def test_custom_state_capture_receives_read_only_sanitized_json() -> None:
     seen: list[tuple[Mapping[str, Any], Mapping[str, Any]]] = []
+    requests: list[StateCaptureRequest] = []
 
-    def select(before: Mapping[str, Any], after: Mapping[str, Any]) -> Mapping[str, Any]:
-        seen.append((before, after))
-        return {"items": after["items"]}
+    def select(request: StateCaptureRequest) -> Mapping[str, Any]:
+        requests.append(request)
+        seen.append((request.before, request.after))
+        return {"items": request.after["items"]}
 
     runtime = XAIRuntime(XAIConfig(capture_state=CaptureMode.CUSTOM, custom_state_capture=select))
     run = await runtime.start_run(StartRunRequest())
@@ -2665,4 +2668,15 @@ async def test_custom_state_capture_receives_read_only_sanitized_json() -> None:
     assert [(c.path, c.before, c.after) for c in transition.changes] == [
         ("items", (), (1, {"k": "v"}))
     ]
+    assert len(requests) == 1
+    with pytest.raises(AttributeError):
+        requests[0].after = {}  # pyrefly: ignore[read-only]
     await runtime.close()
+
+
+def test_a_state_capture_request_requires_two_mappings() -> None:
+    assert StateCaptureRequest(before={}, after={"a": 1}).after == {"a": 1}
+    with pytest.raises(TypeError, match=r"StateCaptureRequest\.after must be a mapping"):
+        StateCaptureRequest(before={}, after=[("a", 1)])  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(TypeError):
+        StateCaptureRequest({}, {})  # pyrefly: ignore[unexpected-positional-argument]

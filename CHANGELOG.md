@@ -34,6 +34,9 @@ records are unaffected.
 | `ObservabilityAdapter.__init__(deduplication_window=...)` in a custom adapter | `super().__init__(config)` with an `ObservabilityAdapterConfig` or a subclass of it |
 | `PluginManager(_prepare=..., _admit=...)` | Removed. The runtime wires its own manager internally; `PluginManager()` takes no arguments |
 | `ProvenanceStoreContract.make_query(application_id, tenant_id, run_id, ...)` | `make_query(StoreFilter(...))`; override it with the same single parameter |
+| `custom_state_capture=lambda before, after: ...` (`StateSelector` took two mappings) | `custom_state_capture=lambda request: ...` with `request.before` and `request.after` (`StateCaptureRequest`) |
+| Attribution rule `lambda factor, context: ...` | `lambda request: ...` with `request.factor` and `request.context` (`AttributionRuleRequest`); the `Rule` alias is now `AttributionRule` |
+| `InstrumentedGraph(graph, runtime)` | `runtime.instrument(graph)` or `LangGraphInstrumentor(runtime).instrument(graph)`; direct construction raises `TypeError` |
 | Caller metadata `xai_application_id` / `xai_tenant_id` chose the run's namespace | Rejected with `ValueError` unless it matches the configured IDs. Set `XAIConfig(identity_metadata=IdentityMetadataMode.TRUSTED)` only when the metadata comes from your own authenticated server-side code, or `IGNORE` to drop it. See [Tenant identity is not authentication](https://agxai.readthedocs.io/en/latest/security/#tenant-identity-is-not-authentication) |
 
 - Configuration objects validate their combinations when built:
@@ -48,6 +51,13 @@ records are unaffected.
   and `LineageQuery`, and the `Redactor` class, are exported from `agxai`.
   `RunInterrupt` moved to `agxai.core.inputs` and is still exported from
   `agxai`.
+- An attribution rule must return a real number: a `bool`, a numeric string,
+  or any other non-real value now raises `TypeError` instead of being
+  converted with `float()`. A non-finite number still raises `ValueError`.
+- `StateCaptureRequest`, `StateSelector`, `AttributionRuleRequest`, and
+  `AttributionRule` are exported from `agxai`.
+- `Registry` and `XAIRuntime.register` type their provider and capability
+  parameters by the capability base classes (`AnyProvider`).
 - `XAIConfig(capture_state=CaptureMode.CUSTOM)` without
   `custom_state_capture` is rejected when the config is built.
 
@@ -201,17 +211,29 @@ records are unaffected.
 ### Tooling
 
 - `scripts/check_site_links.py` checks root-relative links (against the
-  `site_url` base path), image `src` and `srcset`, script and stylesheet
-  references, CSS `url()` and `@import`, `name` anchors, and the relative
-  links of the repository's own Markdown files, with unit tests.
-- The release workflow runs the complete CI workflow before it builds, then
-  verifies the wheel alone, with each optional extra, and the source
-  distribution. It still publishes nothing.
-- The public API test checks constructors and every input-bearing method
-  against an explicit exception registry in which each entry names its
-  reason, whether an external contract mandates it, and a check that it is
-  still needed. The skill API reference test requires exact parameter
-  coverage.
+  `site_url` base path), image `src` and `srcset` (parsed with the HTML
+  candidate rules, so data URLs with commas are one candidate), script and
+  stylesheet references, CSS `url()` and `@import`, `name` anchors, and absolute
+  links under the configured `site_url`, which it resolves in the local build
+  instead of downloading. In the repository's own Markdown files it checks
+  relative and root-relative links, links into the published site, heading
+  anchors, and the references of raw HTML such as `<img srcset>`, with unit
+  tests.
+- The release workflow is now a preflight that runs before anything is
+  published: a `v*` tag push or a manual dispatch runs the complete CI
+  workflow, checks that the tag matches the package version and that the
+  version is not on PyPI yet, builds and checks the distributions, verifies the
+  wheel alone, with each optional extra, and the source distribution, and
+  uploads them with `SHA256SUMS`. It never publishes or creates a GitHub
+  release; `CONTRIBUTING.md` describes the manual publication step.
+- The public API test resolves every exported constructor, operation, factory,
+  extension contract, and callback alias and requires each input to be one
+  typed AGXAI object with a discoverable schema; variadic, mapping, and
+  primitive inputs fail. Its exceptions are limited to externally mandated
+  signatures, each naming the external contract it follows and a check that
+  the wrapper still matches it. The skill API reference test compares every
+  documented signature, field, and default with the code in both directions.
+
 ### Dependencies
 
 - Raised minimum versions: `langgraph` 1.3.3, `langchain-core` 1.9.4,

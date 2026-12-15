@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -11,8 +12,29 @@ from pydantic.json_schema import SkipJsonSchema
 from .core.models import CaptureMode, FailureMode, IdentityMetadataMode
 from .policy import Redactor
 
-type StateSelector = Callable[[Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]]
-"""Given a node's state before and after it ran, return the fields to record."""
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StateCaptureRequest:
+    """What a `StateSelector` receives: one node's state before and after it ran.
+
+    The runtime builds it. Both mappings are the node's state as read-only,
+    sanitized JSON: credential-named keys are redacted, unsupported objects are
+    replaced by a marker, nested mappings are read-only, and arrays are tuples.
+    They are passed as they are, without a copy, so a selector cannot change
+    what the runtime records except through its return value.
+    """
+
+    before: Mapping[str, Any]
+    after: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        for name in ("before", "after"):
+            if not isinstance(getattr(self, name), Mapping):
+                raise TypeError(f"StateCaptureRequest.{name} must be a mapping")
+
+
+type StateSelector = Callable[[StateCaptureRequest], Mapping[str, Any]]
+"""Given one `StateCaptureRequest`, return the mapping of fields to record."""
 
 
 class XAIConfig(BaseModel):
@@ -74,8 +96,9 @@ class XAIConfig(BaseModel):
         default=None,
         exclude=True,
         description=(
-            "Required when `capture_state` is `CUSTOM`. Given a node's state "
-            "before and after it ran, as read-only sanitized JSON mappings, "
+            "Required when `capture_state` is `CUSTOM`. A `StateSelector`: "
+            "called with one `StateCaptureRequest` holding the node's state "
+            "before and after it ran, as read-only sanitized JSON mappings, it "
             "returns the mapping of fields to record."
         ),
     )

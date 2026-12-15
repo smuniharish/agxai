@@ -1,11 +1,21 @@
-name: Release
+name: Release preflight
 
+# Validates a release before anything is published. Pushing a `v*` tag, or
+# dispatching this workflow on a branch before tagging, runs the complete CI
+# suite and then builds, checks, and smoke-tests the distributions. Nothing here
+# publishes to PyPI or creates a GitHub release: a maintainer uploads the
+# verified artifact by hand, as CONTRIBUTING.md describes.
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-preflight-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   ci:
@@ -26,14 +36,24 @@ jobs:
         with:
           python-version: "3.14"
       - name: Check that the release tag matches the package version
+        if: github.ref_type == 'tag'
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.ref_name }}
         run: |
           version="$(uv version --short)"
           if [ "$TAG" != "v$version" ]; then
             echo "Release tag $TAG does not match the package version v$version." >&2
             exit 1
           fi
+      - name: Check that the version is not already on PyPI
+        run: |
+          version="$(uv version --short)"
+          status="$(curl -sS -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/agxai/$version/json")"
+          case "$status" in
+            404) echo "agxai $version is not on PyPI yet." ;;
+            200) echo "agxai $version is already on PyPI; bump the version." >&2; exit 1 ;;
+            *) echo "Unexpected PyPI response $status for agxai $version." >&2; exit 1 ;;
+          esac
       - run: uv build
       - run: uvx twine check --strict dist/*
       - name: Verify the core wheel without a framework
@@ -58,8 +78,12 @@ jobs:
           "$RUNNER_TEMP/langgraph/bin/python" agxai-skills/skills/agxai/scripts/verify_setup.py --langgraph
           "$RUNNER_TEMP/otel/bin/python" -c "from agxai.observability import OpenTelemetryObservability, OpenTelemetryObservabilityConfig; OpenTelemetryObservability(OpenTelemetryObservabilityConfig())"
           "$RUNNER_TEMP/langfuse/bin/python" -c "from agxai.observability import LangfuseObservability, LangfuseObservabilityConfig; assert LangfuseObservabilityConfig().owns_client is False"
+      - name: Record the distribution checksums
+        working-directory: dist
+        run: sha256sum agxai-* | tee SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: distributions
           path: dist/
           if-no-files-found: error
+          retention-days: 90

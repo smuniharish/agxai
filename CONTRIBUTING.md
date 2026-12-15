@@ -102,43 +102,67 @@ updated `docs/assets/diagrams/manifest.json`.
 
 ## Releases
 
-Releases follow [semantic versioning](https://semver.org/). Publishing is a
-manual maintainer action; GitHub Actions never uploads distributions to PyPI.
+Releases follow [semantic versioning](https://semver.org/). Validation runs in
+GitHub Actions before anything is published; publishing itself is a separate,
+manual maintainer action. GitHub Actions never uploads distributions to PyPI and
+never creates a GitHub release.
+
+```mermaid
+flowchart LR
+    A[Version and changelog PR] --> B[Merge to master]
+    B --> C[Push tag vX.Y.Z]
+    C --> D[Release preflight: full CI, build, twine, smoke tests]
+    D -->|passes| E[Download the distributions artifact]
+    E --> F[Verify SHA256SUMS]
+    F --> G[Maintainer publishes to PyPI]
+    G --> H[Maintainer creates the GitHub release]
+    D -->|fails| X[Fix, then retag or bump the version]
+```
 
 1. Set the version in `pyproject.toml` and `metadata.version` in both Agent
    Skills, `agxai-skills/skills/agxai/SKILL.md` and
    `agxai-skills/skills/agxai-extend/SKILL.md`, then run `uv lock`.
 2. Move the changelog entries under a heading with the version and date.
-3. Build and inspect distributions locally:
+3. Open a pull request. Optionally run the **Release preflight** workflow on the
+   branch with *Run workflow* to rehearse the release checks before tagging.
+4. Merge to `master`, then tag the merge commit and push the tag:
 
    ```bash
    version="$(uv version --short)"
-   uv build --no-sources --out-dir "dist/$version"
-   uvx twine check --strict "dist/$version"/*
+   git tag -a "v$version" -m "agxai $version"
+   git push origin "v$version"
+   ```
+
+5. The tag starts the [release preflight](.github/workflows/release.yml). It
+   runs the complete [CI workflow](.github/workflows/ci.yml) (lint, type check,
+   the test matrix, the lowest-dependency run, the PostgreSQL example, the
+   package smoke test, and the documentation build). Only when every job passes
+   does it check that the tag matches the package version and that the version
+   is not already on PyPI, build the wheel and source distribution, run
+   `twine check`, install the wheel alone and with each of the `langgraph`,
+   `otel`, and `langfuse` extras, install the source distribution, and upload
+   the distributions with a `SHA256SUMS` file as the `distributions` artifact.
+   It has no publishing job, credentials, or Trusted Publishing permissions.
+6. When the preflight passes, download and verify exactly those artifacts and
+   inspect them:
+
+   ```bash
+   gh run download <run-id> --name distributions --dir "dist/$version"
+   (cd "dist/$version" && sha256sum --check SHA256SUMS)
    python -m tarfile -l "dist/$version/agxai-$version.tar.gz"
    python -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); print(z.read(next(n for n in z.namelist() if n.endswith(".dist-info/METADATA"))).decode())' "dist/$version/agxai-$version-py3-none-any.whl"
    ```
 
-   Inspect the archive contents and wheel metadata before publishing. Use a
-   clean version-specific output directory so older artifacts are not uploaded.
-4. Merge to `master`.
-5. Publish manually from the maintainer's machine using a short-lived or
+7. Publish manually from the maintainer's machine using a short-lived or
    otherwise appropriately protected PyPI token. For example, set
    `UV_PUBLISH_TOKEN` in the local environment and run
-   `uv publish "dist/$version"/*`. Never commit the token or configure it as a
-   GitHub Actions secret.
-6. Create the GitHub release manually with a `v`-prefixed tag such as
-   `v1.0.0`; attach the inspected distributions if desired.
+   `uv publish "dist/$version"/agxai-*`. Never commit the token or configure it
+   as a GitHub Actions secret.
+8. Create the GitHub release manually from the tag; attach the verified
+   distributions if desired.
 
-The [release workflow](.github/workflows/release.yml) first runs the complete
-[CI workflow](.github/workflows/ci.yml) (lint, type check, the test matrix,
-the lowest-dependency run, the PostgreSQL example, the package smoke test, and
-the documentation build). Only when every job passes does it check the tag,
-build the wheel and source distribution, run `twine check`, install the wheel
-alone and with each of the `langgraph`, `otel`, and `langfuse` extras, install
-the source distribution, and upload the distributions as a GitHub Actions
-artifact. It has no PyPI publishing job, publishing credentials, or Trusted
-Publishing permissions.
+If the preflight fails, nothing has been published: fix the problem on
+`master`, delete and recreate the tag on the fixed commit, or bump the version.
 
 ## Branch protection
 

@@ -76,27 +76,51 @@ recorded a decision with that ID.
 
 ## One request object per operation
 
-Most operations take a request model from this page. These take another single
-input, because the input already is the logical request or the contract
-belongs to a framework:
+Most operations take a request model from this page. The others still take
+exactly one typed object: a configuration model, or an AGXAI provider,
+extension, or capability class whose interface is its schema.
 
 | Operation | Single input | Why |
 | --- | --- | --- |
 | `XAIRuntime(config)` | `XAIConfig` | The runtime's configuration. |
-| `record_artifact(artifact)` | `AttributionResult`, `Explanation`, or `PolicyDecision` | The canonical model is already complete; see below. |
-| `register(provider)` | A provider instance | The provider is the input; it is registered for every capability it subclasses. |
-| `context_from_config(config)` | A `RunnableConfig`-shaped mapping | The mapping is the integration contract shared with LangChain. |
-| `instrument(target)`, `FrameworkInstrumentor.instrument(target)` | The graph or framework object | The object to wrap is the input. |
-| `run_sync(coroutine)` | A coroutine | Runs the given coroutine from synchronous code. |
-| `Registry.register/get/require/remove`, `PluginManager.add` | A capability class or provider | The class or provider is the key. |
-| `sanitize_value(value)`, `sanitize_mapping(mapping)` | The value to sanitize | The value is the input. |
-| `ProvenanceStoreContract.run_scenario(scenario)` | A scenario coroutine | Runs one contract scenario against the store under test. |
 | Provider and engine constructors | One `...Config` object, optional | For example `HybridAttribution(HybridAttributionConfig(...))`. |
-| `InstrumentedGraph` methods | LangChain `Runnable` signatures | Framework-mandated; create the wrapper with `XAIRuntime.instrument`. |
+| `FrameworkInstrumentor(runtime)` | `XAIRuntime` | An instrumentor records into one runtime. |
+| `record_artifact(artifact)` | `AttributionResult`, `Explanation`, or `PolicyDecision` | The canonical model is already complete; see below. |
+| `register(provider)`, `Registry.register(provider)` | A provider of a capability base class | Registered for every capability it subclasses. |
+| `Registry.get/require/remove(capability)` | A capability base class | The class is the key. |
+| `PluginManager.add(plugin)` | `XAIPlugin` or `PluginRegistration` | The plugin, or the request that names it. |
 
-`flush()`, `close()`, and properties such as `current_run` take no input.
-`tests/unit/test_public_api.py` enforces this rule over every exported
-operation and lists each exception with its reason.
+### Callbacks
+
+User-supplied callbacks follow the same rule: each receives one frozen request
+object.
+
+| Callback | Request | Fields |
+| --- | --- | --- |
+| `StateSelector` (`XAIConfig.custom_state_capture`) | `StateCaptureRequest` | `before`, `after`: sanitized, read-only state mappings. |
+| `AttributionRule` (`RuleBasedAttributionConfig.rules`) | `AttributionRuleRequest` | `factor`, `context`; the rule returns a finite real number. |
+
+### Externally mandated signatures
+
+These keep the signature of the external contract they implement:
+
+| Operation | External contract | Why |
+| --- | --- | --- |
+| `InstrumentedGraph` Runnable methods | `langchain_core.runnables.Runnable` | A transparent proxy keeps each Runnable method signature. |
+| `instrument(graph)`, `LangGraphInstrumentor.instrument`, `FrameworkInstrumentor.instrument` | `langchain_core.runnables.Runnable` | The framework's own graph object is the input. |
+| `context_from_config(config)` | `langchain_core.runnables.RunnableConfig` | The config that a graph node receives. |
+| `run_sync(coroutine)`, `ProvenanceStoreContract.run_scenario(scenario)` | `asyncio.run` | Run one coroutine to completion. |
+| `sanitize_value(value)`, `sanitize_mapping(mapping)` | `pydantic.BeforeValidator` | Used as Pydantic before-validators of free-form fields. |
+
+`InstrumentedGraph` has no public constructor: create it with
+`XAIRuntime.instrument(graph)` or `LangGraphInstrumentor(runtime).instrument(graph)`,
+which bind it to its runtime. `flush()`, `close()`, and properties such as
+`current_run` take no input.
+
+`tests/unit/test_public_api.py` enforces the rule over every exported
+constructor, operation, extension contract, and callback contract. Each
+exception names the external contract that mandates it and runs a check
+against that contract.
 
 ## Canonical models as input
 

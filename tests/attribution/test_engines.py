@@ -4,8 +4,10 @@ from typing import cast
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
 from agxai import (
+    AttributionRuleRequest,
     Decision,
     DecisionFactor,
     Evidence,
@@ -36,7 +38,7 @@ async def test_rule_scores_follow_callable_constant_weight_then_default_preceden
     engine = RuleBasedAttribution(
         RuleBasedAttributionConfig(
             rules={
-                "by_callable": lambda factor, _: 2 * float(cast("float", factor.value)),
+                "by_callable": lambda request: 2 * float(cast("float", request.factor.value)),
                 "by_constant": 0.25,
             },
             normalize=False,
@@ -55,6 +57,85 @@ async def test_rule_scores_follow_callable_constant_weight_then_default_preceden
     assert result.subject_id == decision.id
     assert result.confidence is None
     assert not result.normalized
+
+
+def _single_factor_context(name: str = "f") -> ExplanationContext:
+    ctx = context()
+    decision = Decision(
+        context=ctx,
+        decision_type="routing",
+        selected_action="review",
+        factors=[DecisionFactor(name=name, value=3)],
+    )
+    return ExplanationContext(execution=execution(ctx), decision=decision)
+
+
+async def test_a_rule_receives_one_request_with_the_factor_and_its_context() -> None:
+    seen: list[AttributionRuleRequest] = []
+
+    def rule(request: AttributionRuleRequest) -> float:
+        seen.append(request)
+        return 1.5
+
+    explanation = _single_factor_context()
+    engine = RuleBasedAttribution(RuleBasedAttributionConfig(rules={"f": rule}, normalize=False))
+
+    first = await engine.attribute(explanation)
+    second = await engine.attribute(explanation)
+
+    assert first.contributions == second.contributions
+    assert [item.score for item in first.contributions] == [1.5]
+    assert all(isinstance(request, AttributionRuleRequest) for request in seen)
+    assert seen[0].factor.name == "f"
+    assert seen[0].context is explanation
+    with pytest.raises(ValidationError):
+        seen[0].factor = seen[0].factor  # pyrefly: ignore[read-only]
+
+
+@pytest.mark.parametrize(
+    ("returned", "error", "message"),
+    [
+        pytest.param(None, TypeError, "returned NoneType", id="none"),
+        pytest.param("1.5", TypeError, "returned str", id="string"),
+        pytest.param(True, TypeError, "returned bool", id="bool"),
+        pytest.param(math.nan, ValueError, "returned nan", id="nan"),
+        pytest.param(-math.inf, ValueError, "returned -inf", id="infinite"),
+    ],
+)
+async def test_a_rule_that_returns_no_finite_real_number_is_rejected_by_factor(
+    returned: object, error: type[Exception], message: str
+) -> None:
+    engine = RuleBasedAttribution(
+        RuleBasedAttributionConfig(rules={"risky": lambda _request: returned})  # type: ignore[dict-item]
+    )
+
+    with pytest.raises(error, match=rf"factor 'risky' {message}"):
+        await engine.attribute(_single_factor_context("risky"))
+
+
+async def test_an_exception_a_rule_raises_propagates_unchanged() -> None:
+    failure = LookupError("no score")
+
+    def rule(_request: AttributionRuleRequest) -> float:
+        raise failure
+
+    engine = RuleBasedAttribution(RuleBasedAttributionConfig(rules={"f": rule}))
+
+    with pytest.raises(LookupError) as raised:
+        await engine.attribute(_single_factor_context())
+    assert raised.value is failure
+
+
+def test_a_malformed_rule_request_is_rejected() -> None:
+    explanation = _single_factor_context()
+    factor = DecisionFactor(name="f")
+
+    with pytest.raises(ValidationError, match="extra"):
+        AttributionRuleRequest(factor=factor, context=explanation, weight=1)  # pyrefly: ignore[unexpected-keyword]
+    with pytest.raises(ValidationError):
+        AttributionRuleRequest(factor="f", context=explanation)  # pyrefly: ignore[bad-argument-type]
+    with pytest.raises(ValidationError):
+        AttributionRuleRequest(factor=factor)  # pyrefly: ignore[missing-argument]
 
 
 async def test_rule_attribution_normalizes_and_handles_missing_decision() -> None:

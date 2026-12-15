@@ -10,19 +10,22 @@ reason still holds.
 
 from __future__ import annotations
 
+import ast
+import asyncio
+import collections.abc
 import dataclasses
 import enum
 import importlib
 import inspect
 import types
 import typing
-from collections.abc import Callable, Iterator  # noqa: TC003 - used at runtime by annotations
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
-from langchain_core.runnables import Runnable
-from pydantic import BaseModel
+from langchain_core.runnables import Runnable, RunnableConfig
+from pydantic import BaseModel, BeforeValidator, TypeAdapter
 
 import agxai
 import agxai.policy
@@ -34,11 +37,17 @@ from agxai import (
     ObservabilityProvider,
     PolicyProvider,
     ProvenanceStore,
+    XAIConfig,
     XAIPlugin,
     XAIRuntime,
 )
-from agxai.attribution import EvidenceAttribution, HybridAttribution, RuleBasedAttribution
-from agxai.core import StoreQuery
+from agxai.attribution import (
+    AttributionRuleRequest,
+    EvidenceAttribution,
+    HybridAttribution,
+    RuleBasedAttribution,
+)
+from agxai.core import DecisionFactor, ExplanationContext, StoreQuery
 from agxai.explanation import LLMExplanationEngine, StructuredExplanationEngine
 from agxai.integrations.langgraph import InstrumentedGraph, LangGraphInstrumentor
 from agxai.observability import (
@@ -47,7 +56,7 @@ from agxai.observability import (
     ObservabilityAdapter,
     OpenTelemetryObservability,
 )
-from agxai.plugins import PluginManager, PluginRegistration
+from agxai.plugins import PluginManager, SemanticArtifact
 from agxai.runtime import Registry
 from agxai.storage import InMemoryProvenanceStore
 from agxai.testing import ProvenanceStoreContract
@@ -106,7 +115,12 @@ REQUEST_BASES: tuple[type, ...] = (StoreQuery,)
 
 @dataclass(frozen=True)
 class Exception_:
-    """One operation that does not take a single typed request object."""
+    """One operation whose input is mandated by an external protocol.
+
+    ``reference`` is the importable dotted path of the external contract that
+    mandates the signature; ``check`` is a named function that exercises the
+    operation through that contract.
+    """
 
     reason: str
     externally_mandated: bool
@@ -128,70 +142,55 @@ def _same_parameters_as_runnable(name: str) -> Callable[[], None]:
                 assert forwards, (name, parameter.name)
         assert set(ours) <= set(theirs), (name, set(ours) - set(theirs))
 
+    check.__name__ = f"same_parameters_as_runnable_{name}"
     return check
-
-
-def _instrumented_graph_is_built_by_the_runtime() -> None:
-    runtime = XAIRuntime()
-    graph = runtime.instrument(linear_graph(("answer", lambda state: {"answer": "ok"})))
-    assert isinstance(graph, InstrumentedGraph)
-    assert graph.runtime is runtime
-    configured = graph.with_config({"tags": ["x"]})
-    assert isinstance(configured, InstrumentedGraph)
-    assert configured.runtime is runtime
-    assert configured.invoke({"question": "q"}) == {"question": "q", "answer": "ok"}
 
 
 def _context_from_config_reads_a_runnable_config() -> None:
     runtime = XAIRuntime()
-    context = runtime.context_from_config({"metadata": {}, "configurable": {}})
+    config: RunnableConfig = {"metadata": {}, "configurable": {}}
+    context = runtime.context_from_config(config)
     assert context.application_id == runtime.config.application_id
 
 
 def _instrument_takes_the_framework_object() -> None:
     graph = linear_graph(("answer", lambda state: {"answer": "ok"}))
+    assert isinstance(graph, Runnable)
     assert isinstance(XAIRuntime().instrument(graph), InstrumentedGraph)
     assert isinstance(LangGraphInstrumentor(XAIRuntime()).instrument(graph), InstrumentedGraph)
+    assert issubclass(LangGraphInstrumentor, FrameworkInstrumentor)
 
 
-def _register_takes_the_provider() -> None:
-    runtime = XAIRuntime()
-    provider = NoOpObservability()
-    runtime.register(provider)
-    assert runtime.registry.require(ObservabilityProvider) is provider
-
-
-def _registry_lookups_take_the_capability() -> None:
-    registry = XAIRuntime().registry
-    assert isinstance(registry.require(PolicyProvider), PolicyProvider)
-    assert registry.get(PolicyProvider) is registry.require(PolicyProvider)
-
-
-def _plugins_add_takes_the_plugin_or_its_registration() -> None:
-    class Plugin(XAIPlugin):
-        async def record(self, artifact) -> None: ...
-
-    manager = PluginManager()
-    manager.add(Plugin())
-    manager.add(PluginRegistration(plugin=Plugin(), name="second"))
-    assert [item.name for item in manager.registrations] == ["Plugin", "second"]
-
-
-def _instrumentor_is_bound_to_one_runtime() -> None:
-    runtime = XAIRuntime()
-    assert LangGraphInstrumentor(runtime).runtime is runtime
-
-
-def _coroutine_is_the_input() -> None:
+def _run_sync_runs_what_asyncio_run_runs() -> None:
     async def answer() -> int:
         return 1
 
-    assert XAIRuntime().run_sync(answer()) == 1
+    assert XAIRuntime().run_sync(answer()) == asyncio.run(answer())
 
 
-def _sanitizers_take_the_value() -> None:
-    assert agxai.policy.sanitize_value({"a": 1}) == {"a": 1}
-    assert agxai.policy.sanitize_mapping({"a": 1}) == {"a": 1}
+def _run_scenario_runs_what_asyncio_run_runs() -> None:
+    class Contract(ProvenanceStoreContract):
+        async def make_store(self) -> ProvenanceStore:
+            return InMemoryProvenanceStore()
+
+    ran: list[str] = []
+
+    async def scenario() -> None:
+        ran.append("done")
+
+    Contract().run_scenario(scenario())
+    assert ran == ["done"]
+    assert inspect.signature(ProvenanceStoreContract.run_scenario).parameters.keys() == {
+        "self",
+        "scenario",
+    }
+
+
+def _sanitizers_are_pydantic_before_validators() -> None:
+    value = TypeAdapter(Annotated[Any, BeforeValidator(agxai.policy.sanitize_value)])
+    mapping = TypeAdapter(Annotated[Any, BeforeValidator(agxai.policy.sanitize_mapping)])
+    assert value.validate_python({"a": (1, 2)}) == {"a": [1, 2]}
+    assert mapping.validate_python({"a": 1}) == {"a": 1}
 
 
 _RUNNABLE = "langchain_core.runnables.Runnable"
@@ -214,15 +213,6 @@ _RUNNABLE_METHODS = [
 _GRAPH = "agxai.integrations.langgraph.graph.InstrumentedGraph"
 
 EXCEPTIONS: dict[str, Exception_] = {
-    f"{_GRAPH}.__init__": Exception_(
-        reason=(
-            "pairs the wrapped graph with its runtime; users obtain the proxy from "
-            "XAIRuntime.instrument and with_config re-wraps through it"
-        ),
-        externally_mandated=False,
-        reference="agxai.runtime.runtime.XAIRuntime.instrument",
-        check=_instrumented_graph_is_built_by_the_runtime,
-    ),
     **{
         f"{_GRAPH}.{name}": Exception_(
             reason="a transparent Runnable proxy keeps the Runnable signature",
@@ -233,85 +223,52 @@ EXCEPTIONS: dict[str, Exception_] = {
         for name in _RUNNABLE_METHODS
     },
     "agxai.runtime.runtime.XAIRuntime.context_from_config": Exception_(
-        reason="reads a LangChain RunnableConfig mapping, the framework's own config contract",
+        reason="reads the LangChain RunnableConfig that a graph node receives",
         externally_mandated=True,
         reference="langchain_core.runnables.RunnableConfig",
         check=_context_from_config_reads_a_runnable_config,
     ),
     "agxai.runtime.runtime.XAIRuntime.instrument": Exception_(
-        reason="the framework graph object is the single logical input",
+        reason="wraps the framework's own graph object, whose type the framework defines",
         externally_mandated=True,
         reference=_RUNNABLE,
         check=_instrument_takes_the_framework_object,
     ),
     "agxai.integrations.langgraph.LangGraphInstrumentor.instrument": Exception_(
-        reason="the framework graph object is the single logical input",
+        reason="wraps the framework's own graph object, whose type the framework defines",
         externally_mandated=True,
         reference=_RUNNABLE,
         check=_instrument_takes_the_framework_object,
     ),
     "agxai.integrations.base.FrameworkInstrumentor.instrument": Exception_(
-        reason="the framework object to wrap is the single logical input",
+        reason="an integration wraps its framework's object; LangGraph's is a Runnable",
         externally_mandated=True,
-        reference="the integrated framework's own object type",
+        reference=_RUNNABLE,
         check=_instrument_takes_the_framework_object,
     ),
-    "agxai.integrations.base.FrameworkInstrumentor.__init__": Exception_(
-        reason="an instrumentor is bound to the one runtime that records it",
-        externally_mandated=False,
-        reference="agxai.runtime.runtime.XAIRuntime",
-        check=_instrumentor_is_bound_to_one_runtime,
-    ),
-    "agxai.runtime.runtime.XAIRuntime.register": Exception_(
-        reason="the provider object is the single logical input",
-        externally_mandated=False,
-        reference="agxai.runtime.registry.Registry.register",
-        check=_register_takes_the_provider,
-    ),
-    "agxai.runtime.registry.Registry.register": Exception_(
-        reason="the provider object is the single logical input",
-        externally_mandated=False,
-        reference="agxai.core.contracts capability base classes",
-        check=_register_takes_the_provider,
-    ),
-    **{
-        f"agxai.runtime.registry.Registry.{name}": Exception_(
-            reason="the capability class is the single logical input",
-            externally_mandated=False,
-            reference="agxai.core.contracts capability base classes",
-            check=_registry_lookups_take_the_capability,
-        )
-        for name in ("get", "require", "remove")
-    },
-    "agxai.plugins.manager.PluginManager.add": Exception_(
-        reason="the plugin, or its PluginRegistration request, is the single logical input",
-        externally_mandated=False,
-        reference="agxai.plugins.base.PluginRegistration",
-        check=_plugins_add_takes_the_plugin_or_its_registration,
-    ),
     "agxai.runtime.runtime.XAIRuntime.run_sync": Exception_(
-        reason="the coroutine to run is the single logical input",
+        reason="runs one coroutine to completion, like asyncio.run",
         externally_mandated=True,
-        reference="collections.abc.Coroutine",
-        check=_coroutine_is_the_input,
+        reference="asyncio.run",
+        check=_run_sync_runs_what_asyncio_run_runs,
     ),
     "agxai.testing.ProvenanceStoreContract.run_scenario": Exception_(
-        reason="the scenario coroutine is the single logical input",
+        reason="runs one scenario coroutine to completion; the default is asyncio.run",
         externally_mandated=True,
-        reference="collections.abc.Coroutine",
-        check=lambda: None,
+        reference="asyncio.run",
+        check=_run_scenario_runs_what_asyncio_run_runs,
     ),
     "agxai.policy.defaults.sanitize_mapping": Exception_(
-        reason="the mapping to sanitize is the single logical input",
-        externally_mandated=False,
-        reference="agxai.policy.defaults.sanitize_value",
-        check=_sanitizers_take_the_value,
+        reason="a Pydantic before-validator receives the one raw input value",
+        externally_mandated=True,
+        reference="pydantic.BeforeValidator",
+        check=_sanitizers_are_pydantic_before_validators,
     ),
     "agxai.policy.defaults.sanitize_value": Exception_(
-        reason="the value to sanitize is the single logical input",
-        externally_mandated=False,
-        reference="agxai.policy.defaults.sanitize_mapping",
-        check=_sanitizers_take_the_value,
+        reason="a Pydantic before-validator receives the one raw input value",
+        externally_mandated=True,
+        reference="pydantic.BeforeValidator",
+        check=_sanitizers_are_pydantic_before_validators,
     ),
 }
 
@@ -415,7 +372,8 @@ def _annotation(function: Callable[..., Any], parameter: inspect.Parameter) -> A
 def _members(annotation: Any) -> list[Any]:
     """The union members of ``annotation`` without ``None``; a TypeVar by its bound."""
     if isinstance(annotation, typing.TypeVar):
-        annotation = annotation.__bound__
+        bound = annotation.__bound__
+        return [annotation] if bound is None else _members(bound)
     if isinstance(annotation, typing.TypeAliasType):
         return _members(annotation.__value__)
     if typing.get_origin(annotation) is typing.Annotated:
@@ -430,12 +388,50 @@ def _members(annotation: Any) -> list[Any]:
     return [annotation]
 
 
+def _schema(member: Any) -> list[str]:
+    """The discoverable schema of one typed input; empty when it has none.
+
+    A Pydantic model, such as a canonical record, is described by its
+    fields. An AGXAI
+    service, provider, or extension base class is described by its public
+    interface. ``type[X]`` (a capability lookup) is described by ``X``.
+    Primitives, mappings, and foreign types have no AGXAI schema.
+    """
+    if typing.get_origin(member) is type:
+        (target,) = typing.get_args(member)
+        return [f"type[{name}]" for name in _schema_owner(target)]
+    return _schema_owner(member)
+
+
+def _schema_owner(member: Any) -> list[str]:
+    if isinstance(member, typing.TypeVar):
+        return [] if member.__bound__ is None else _schema_owner_union(member.__bound__)
+    if isinstance(member, typing.TypeAliasType):
+        return _schema_owner_union(member)
+    if not inspect.isclass(member):
+        return []
+    if issubclass(member, BaseModel):  # model_json_schema() is the schema
+        return list(member.model_fields) or [member.__qualname__]
+    if not _is_agxai(member):
+        return []
+    if dataclasses.is_dataclass(member):
+        return [field.name for field in dataclasses.fields(member)]
+    if issubclass(member, REQUEST_BASES):
+        return [member.__qualname__]
+    return sorted(
+        name for name in dir(member) if not name.startswith("_") and callable(getattr(member, name))
+    )
+
+
+def _schema_owner_union(annotation: Any) -> list[str]:
+    members = _members(annotation)
+    schemas = [_schema_owner(item) for item in members]
+    return [name for schema in schemas for name in schema] if all(schemas) else []
+
+
 def _is_request_type(annotation: Any) -> bool:
     members = _members(annotation)
-    return bool(members) and all(
-        inspect.isclass(member) and (_is_model(member) or issubclass(member, REQUEST_BASES))
-        for member in members
-    )
+    return bool(members) and all(_schema(member) for member in members)
 
 
 def _violations(operation: Operation) -> list[str]:
@@ -458,8 +454,99 @@ def _violations(operation: Operation) -> list[str]:
     except NameError as error:
         return [f"{parameters[0].name} has an unresolvable annotation: {error}"]
     if not _is_request_type(annotation):
-        problems.append(f"{parameters[0].name}: {annotation!r} is not a request or config object")
+        problems.append(
+            f"{parameters[0].name}: {annotation!r} is not a typed AGXAI object with a schema"
+        )
     return problems
+
+
+def _resolve(dotted: str) -> object:
+    """Import the object at ``dotted``: the longest importable module, then attributes."""
+    parts = dotted.split(".")
+    for split in range(len(parts), 0, -1):
+        try:
+            item: object = importlib.import_module(".".join(parts[:split]))
+        except ImportError:
+            continue
+        for attribute in parts[split:]:
+            item = getattr(item, attribute)
+        return item
+    raise ImportError(dotted)
+
+
+def _exported_aliases() -> dict[str, typing.TypeAliasType]:
+    return {
+        f"{package}.{symbol}": item
+        for package in PACKAGES
+        for symbol in importlib.import_module(package).__all__
+        if isinstance(
+            item := getattr(importlib.import_module(package), symbol), typing.TypeAliasType
+        )
+    }
+
+
+def _is_callable_type(annotation: Any) -> bool:
+    return typing.get_origin(annotation) is collections.abc.Callable
+
+
+def _callback_violations(alias: typing.TypeAliasType) -> list[str]:
+    """Why a user-supplied callback contract breaks the one-request rule."""
+    arguments, _ = typing.get_args(alias.__value__)
+    if arguments is Ellipsis or not isinstance(arguments, list):
+        return [f"{alias.__name__} accepts arbitrary arguments"]
+    if len(arguments) != 1:
+        return [f"{alias.__name__} takes {len(arguments)} arguments"]
+    (request,) = arguments
+    if not (inspect.isclass(request) and _is_agxai(request) and _is_model(request)):
+        return [f"{alias.__name__} takes {request!r}, not an AGXAI request model"]
+    return []
+
+
+def _bare_callables(
+    annotation: Any,
+    aliases: set[typing.TypeAliasType],
+    seen: frozenset[typing.TypeAliasType] = frozenset(),
+) -> list[str]:
+    """Callable contracts in a field annotation that are not exported callback aliases."""
+    if isinstance(annotation, typing.TypeAliasType):
+        if annotation in seen:
+            return []  # a recursive alias, such as a JSON value
+        if _is_callable_type(annotation.__value__):
+            return [] if annotation in aliases else [f"unexported callback {annotation.__name__}"]
+        return _bare_callables(annotation.__value__, aliases, seen | {annotation})
+    if _is_callable_type(annotation):
+        return [f"inline callback {annotation!r}"]
+    return [
+        problem
+        for item in typing.get_args(annotation)
+        for problem in _bare_callables(item, aliases, seen)
+    ]
+
+
+def _type_checking_names(module: types.ModuleType, scope: dict[str, Any]) -> dict[str, Any]:
+    """The names a module imports under ``if TYPE_CHECKING:``, imported for real."""
+    tree = ast.parse(inspect.getsource(module))
+    names: dict[str, Any] = {}
+    for node in tree.body:
+        if isinstance(node, ast.If) and ast.unparse(node.test) in {
+            "TYPE_CHECKING",
+            "typing.TYPE_CHECKING",
+        }:
+            block = ast.Module(body=node.body, type_ignores=[])
+            namespace = {"__name__": module.__name__, "__package__": module.__package__}
+            exec(compile(block, module.__name__, "exec"), {**scope, **namespace}, names)  # noqa: S102 - own source
+    return names
+
+
+def _field_annotations(owner: type) -> dict[str, Any]:
+    if issubclass(owner, BaseModel):
+        return {name: field.annotation for name, field in owner.model_fields.items()}
+    if dataclasses.is_dataclass(owner):
+        module = importlib.import_module(owner.__module__)
+        scope = {**_namespace(), **vars(module)}
+        scope.update(_type_checking_names(module, scope))
+        return typing.get_type_hints(owner, globalns=scope)
+    return {}
 
 
 OPERATIONS = _all_operations()
@@ -496,15 +583,25 @@ def test_input_bearing_operations_take_one_typed_request_object(qualified: str) 
 
 
 @pytest.mark.parametrize("qualified", sorted(EXCEPTIONS))
-def test_every_exception_is_a_real_violating_operation_with_a_legitimate_reason(
+def test_every_exception_is_a_real_externally_mandated_violation_with_a_real_check(
     qualified: str,
 ) -> None:
     exception = EXCEPTIONS[qualified]
     assert qualified in OPERATIONS, f"stale exception: {qualified}"
     assert _violations(OPERATIONS[qualified]) != [], f"unneeded exception: {qualified}"
     assert exception.reason
-    assert exception.reference
+    assert exception.externally_mandated, f"AGXAI-owned signatures follow the rule: {qualified}"
+    assert _resolve(exception.reference) is not None
+    assert inspect.isfunction(exception.check)
+    assert exception.check.__name__ != "<lambda>", f"{qualified} has no real check"
     exception.check()
+
+
+def test_the_exception_reference_resolver_rejects_unknown_contracts() -> None:
+    assert _resolve("asyncio.run") is asyncio.run
+    assert _resolve(f"{_RUNNABLE}.invoke") is Runnable.invoke
+    with pytest.raises(AttributeError):
+        _resolve("langchain_core.runnables.Runnable.no_such_method")
 
 
 def test_every_externally_mandated_graph_method_is_a_runnable_method() -> None:
@@ -546,6 +643,75 @@ def test_properties_and_lifecycle_operations_are_distinguished() -> None:
         assert _violations(operation) == []
 
 
+def test_an_instrumented_graph_has_no_public_constructor() -> None:
+    assert OPERATIONS[f"{_GRAPH}.__init__"].parameters == []
+    with pytest.raises(TypeError, match=r"XAIRuntime\.instrument"):
+        InstrumentedGraph()
+    runtime = XAIRuntime()
+    graph = runtime.instrument(linear_graph(("answer", lambda state: {"answer": "ok"})))
+    assert graph.runtime is runtime
+    assert graph.with_config({"tags": ["x"]}).runtime is runtime
+
+
+def test_no_private_name_is_exported() -> None:
+    for package in PACKAGES:
+        exported = importlib.import_module(package).__all__
+        private = [name for name in exported if name.startswith("_") and not name.endswith("__")]
+        assert private == [], package
+    for item in _public_surface():
+        private = [part for part in item.__module__.split(".") if part.startswith("_")]
+        assert private == [], f"{item.__qualname__} is exported from {item.__module__}"
+
+
+def test_every_exported_callback_contract_takes_one_request_model() -> None:
+    callbacks = {
+        name: alias
+        for name, alias in _exported_aliases().items()
+        if _is_callable_type(alias.__value__)
+    }
+    assert {name.rsplit(".", 1)[1] for name in callbacks} == {"AttributionRule", "StateSelector"}
+    assert {name: _callback_violations(alias) for name, alias in callbacks.items()} == {
+        name: [] for name in callbacks
+    }
+
+
+def test_every_callable_field_of_an_exported_model_is_an_exported_callback_contract() -> None:
+    aliases = set(_exported_aliases().values())
+    found: dict[str, list[str]] = {}
+    callback_fields: list[str] = []
+    for item in _public_surface():
+        if not inspect.isclass(item):
+            continue
+        for name, annotation in _field_annotations(item).items():
+            problems = _bare_callables(annotation, aliases)
+            if problems:
+                found[f"{item.__qualname__}.{name}"] = problems
+            if _bare_callables(annotation, set()):  # it holds a callback contract
+                callback_fields.append(f"{item.__qualname__}.{name}")
+    assert found == {}
+    assert {"XAIConfig.custom_state_capture", "RuleBasedAttributionConfig.rules"} <= set(
+        callback_fields
+    )
+
+
+type TwoInputs = Callable[[DecisionFactor, ExplanationContext], float]
+type Anything = Callable[..., float]
+type Primitive = Callable[[str], float]
+type OneRequest = Callable[[AttributionRuleRequest], float]
+
+
+def test_the_callback_guard_rejects_new_violations() -> None:
+    assert _callback_violations(TwoInputs) == ["TwoInputs takes 2 arguments"]
+    assert _callback_violations(Anything) == ["Anything accepts arbitrary arguments"]
+    assert _callback_violations(Primitive) == [
+        "Primitive takes <class 'str'>, not an AGXAI request model"
+    ]
+    assert _callback_violations(OneRequest) == []
+    assert _bare_callables(dict[str, Callable[[int], int]], set()) != []
+    assert _bare_callables(OneRequest | None, set()) == ["unexported callback OneRequest"]
+    assert _bare_callables(OneRequest | None, {OneRequest}) == []
+
+
 def test_the_guard_rejects_new_violations() -> None:
     class Regressed(XAIPlugin):
         def __init__(self, client, normalize: bool = True) -> None: ...
@@ -565,9 +731,39 @@ def test_the_guard_rejects_new_violations() -> None:
     ]
     assert _violations(operations["record"]) == ["artifact has no annotation"]
     assert _violations(operations["annotate"]) == [
-        "run_id: <class 'str'> is not a request or config object"
+        "run_id: <class 'str'> is not a typed AGXAI object with a schema"
     ]
     assert _violations(operations["tag"])[0].startswith("request has an unresolvable annotation")
+
+
+def test_the_guard_rejects_variadic_primitive_and_mapping_inputs() -> None:
+    class Regressed(XAIPlugin):
+        def __init__(self, config: XAIConfig, retries: int) -> None: ...
+
+        async def record(self, artifact: SemanticArtifact) -> None: ...
+
+        def options(self, **options: XAIConfig) -> None: ...
+
+        def many(self, *requests: XAIConfig) -> None: ...
+
+        def labels(self, labels: Mapping[str, str]) -> None: ...
+
+        def lookup(self, capability: type[str]) -> None: ...
+
+        def provider(self, provider: XAIRuntime) -> None: ...
+
+        def kind(self, capability: type[PolicyProvider]) -> None: ...
+
+    Regressed.__module__ = "agxai.plugins.regressed"
+    operations = {item.qualified.rsplit(".", 1)[1]: item for item in _operations(Regressed)}
+
+    assert _violations(operations["__init__"]) == ["2 parameters: ['config', 'retries']"]
+    assert _violations(operations["options"]) == ["options is variadic keyword"]
+    assert _violations(operations["many"]) == ["requests is variadic positional"]
+    assert "is not a typed AGXAI object" in _violations(operations["labels"])[0]
+    assert "is not a typed AGXAI object" in _violations(operations["lookup"])[0]
+    assert _violations(operations["provider"]) == []
+    assert _violations(operations["kind"]) == []
 
 
 def test_the_runtime_is_configured_by_one_config_object() -> None:

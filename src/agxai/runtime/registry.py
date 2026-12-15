@@ -13,8 +13,18 @@ from agxai.core.contracts import (
     ProvenanceStore,
 )
 
-Capability = TypeVar("Capability")
-Provider = TypeVar("Provider")
+type AnyProvider = (
+    ProvenanceStore
+    | ObservabilityProvider
+    | AttributionEngine
+    | ExplanationEngine
+    | PolicyProvider
+    | CapturePolicy
+)
+"""A provider of at least one capability in `CAPABILITIES`."""
+
+Capability = TypeVar("Capability", bound=AnyProvider)
+Provider = TypeVar("Provider", bound=AnyProvider)
 
 CAPABILITIES: tuple[type[object], ...] = (
     ProvenanceStore,

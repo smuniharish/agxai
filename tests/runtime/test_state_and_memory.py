@@ -13,6 +13,7 @@ from agxai import (
     MemoryInput,
     MemoryOperation,
     StartRunRequest,
+    StateCaptureRequest,
     StateDeltaInput,
     StateTransition,
     XAIInstrumentationError,
@@ -37,8 +38,8 @@ TRANSITIONS = [
 ]
 
 
-def capture(before: Any, after: Any) -> dict[str, Any]:
-    return {key: after[key] for key in ("approval",) if key in after}
+def capture(request: StateCaptureRequest) -> dict[str, Any]:
+    return {key: request.after[key] for key in ("approval",) if key in request.after}
 
 
 async def transition(runtime: XAIRuntime, before: dict, after: dict) -> StateTransition | None:

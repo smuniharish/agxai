@@ -30,4 +30,6 @@ runtime.register(
 
 ::: agxai.attribution.engines.RuleBasedAttribution
 
+::: agxai.attribution.engines.AttributionRuleRequest
+
 ::: agxai.attribution.engines.EvidenceAttribution

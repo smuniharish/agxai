@@ -13,13 +13,20 @@ theme and pages load. This scans the built site instead:
 
 Relative references resolve against the referring file. Root-relative ones
 (``/en/latest/page/``) resolve against the site root after removing the base
-path of ``site_url`` in ``zensical.toml``. External URLs (any scheme or host)
+path of ``site_url`` in ``zensical.toml``. An absolute URL under ``site_url``
+itself (``https://host/en/latest/page/``) is checked against the built site,
+without any network access. Other external URLs (any other scheme or host)
 are ignored; query strings are dropped and percent-encoding is decoded before
 the file lookup.
 
-It also checks relative links and images in the repository's own Markdown
-files outside ``docs/`` (``README.md``, the skills, ...), which the site build
-does not see.
+It also checks the repository's own Markdown files outside ``docs/``
+(``README.md``, the skills, ...), which the site build does not see: Markdown
+links and images, and the ``href``, ``src``, and ``srcset`` of raw HTML in
+them. A root-relative link (``/docs/index.md``) resolves against the
+repository root, as GitHub renders it; a link under ``site_url`` is checked
+against the built site. Fragments of links to Markdown files are checked
+against GitHub's heading anchors and the ``id`` and ``name`` attributes of the
+target file.
 
 Run after a build:
 
@@ -97,9 +104,43 @@ class _Page(HTMLParser):
             self.references.extend(css_references(style))
 
 
+_SRCSET_SPACE = frozenset(" \t\n\r\f")
+
+
 def srcset_urls(srcset: str) -> list[str]:
-    """Return the URLs of a ``srcset`` value, without their width or density descriptors."""
-    return [candidate.split()[0] for candidate in srcset.split(",") if candidate.strip()]
+    """Return the URLs of a ``srcset`` value, without their width or density descriptors.
+
+    Follows the candidate splitting of the HTML standard's srcset parsing
+    algorithm: a URL is a run of non-whitespace characters, so commas inside
+    it (as in ``data:`` URLs) belong to it, and trailing commas end the
+    candidate. Descriptors run to the next comma outside parentheses.
+    """
+    urls: list[str] = []
+    position, end = 0, len(srcset)
+    while True:
+        while position < end and (srcset[position] in _SRCSET_SPACE or srcset[position] == ","):
+            position += 1
+        if position >= end:
+            return urls
+        start = position
+        while position < end and srcset[position] not in _SRCSET_SPACE:
+            position += 1
+        url = srcset[start:position]
+        if url.endswith(","):
+            if stripped := url.rstrip(","):
+                urls.append(stripped)
+            continue
+        urls.append(url)
+        depth = 0
+        while position < end:
+            character = srcset[position]
+            position += 1
+            if character == "(":
+                depth += 1
+            elif character == ")" and depth:
+                depth -= 1
+            elif character == "," and not depth:
+                break
 
 
 def css_references(css: str) -> list[Reference]:
@@ -109,22 +150,62 @@ def css_references(css: str) -> list[Reference]:
     return [item for item in found if item.value]
 
 
-def markdown_references(text: str) -> list[Reference]:
-    """Return the link and image targets of Markdown text, outside fenced code."""
-    references = []
+def _prose(text: str, *, code: bool = False) -> list[str]:
+    """The lines of Markdown text outside fenced code.
+
+    Inline code spans are dropped, or with ``code`` kept without their backticks.
+    """
+    lines = []
     fenced = False
     for line in text.splitlines():
         if _FENCE.match(line.lstrip()):
             fenced = not fenced
             continue
-        if fenced:
+        if not fenced:
+            lines.append(re.sub(r"`([^`]*)`", r"\1" if code else "", line))
+    return lines
+
+
+def markdown_references(text: str) -> list[Reference]:
+    """Return the link and image targets of Markdown text and its raw HTML, outside code."""
+    lines = _prose(text)
+    references = [
+        Reference("markdown link", match["angle"] or match["url"])
+        for line in lines
+        for match in _MARKDOWN_LINK.finditer(line)
+    ]
+    page = _Page()
+    page.feed("\n".join(lines))
+    page.close()
+    return references + page.references
+
+
+_HEADING = re.compile(r"^#{1,6}\s+(?P<text>.+?)\s*#*\s*$")
+
+
+def markdown_anchors(text: str) -> set[str]:
+    """Return the fragment targets of Markdown text, as GitHub renders them.
+
+    A heading's anchor is its text without markup, lower-cased, with
+    punctuation other than ``-`` and ``_`` removed and spaces turned into
+    ``-``; a repeated anchor gets ``-1``, ``-2``, ... The ``id`` and ``name``
+    attributes of raw HTML count too.
+    """
+    anchors: set[str] = set()
+    counts: dict[str, int] = {}
+    for line in _prose(text, code=True):
+        if not (match := _HEADING.match(line)):
             continue
-        line = re.sub(r"`[^`]*`", "", line)
-        references += [
-            Reference("markdown link", match["angle"] or match["url"])
-            for match in _MARKDOWN_LINK.finditer(line)
-        ]
-    return references
+        heading = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", match["text"])
+        heading = re.sub(r"<[^>]+>", "", heading)
+        slug = re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+        count = counts.get(slug, 0)
+        counts[slug] = count + 1
+        anchors.add(slug if count == 0 else f"{slug}-{count}")
+    page = _Page()
+    page.feed("\n".join(_prose(text)))
+    page.close()
+    return anchors | page.ids
 
 
 def base_path(config: Path) -> str:
@@ -138,9 +219,32 @@ def base_path(config: Path) -> str:
     return path if path.endswith("/") else f"{path}/"
 
 
+def site_url(config: Path) -> str | None:
+    """Return ``site_url`` from ``zensical.toml``, or ``None`` when it is not set."""
+    if not config.is_file():
+        return None
+    value = tomllib.loads(config.read_text(encoding="utf-8")).get("project", {}).get("site_url")
+    return value or None
+
+
 def _is_external(value: str) -> bool:
     parts = urlsplit(value)
     return bool(parts.scheme or parts.netloc)
+
+
+def _on_site(value: str, origin: str | None) -> str | None:
+    """The root-relative form of ``value`` when it is a URL under ``origin``, else ``None``."""
+    if origin is None:
+        return None
+    parts, home = urlsplit(value), urlsplit(origin)
+    if (parts.scheme, parts.netloc.lower()) != (home.scheme, home.netloc.lower()):
+        return None
+    path, base = parts.path or "/", home.path.rstrip("/") + "/"
+    if not (path + "/").startswith(base):
+        return None
+    query = f"?{parts.query}" if parts.query else ""
+    fragment = f"#{parts.fragment}" if parts.fragment else ""
+    return f"{path}{query}{fragment}"
 
 
 def _resolve(
@@ -175,28 +279,29 @@ def _check(
     ids: dict[Path, set[str]],
     *,
     directories: bool = False,
+    where: str | None = None,
 ) -> str | None:
-    if _is_external(reference.value):
-        return None
     parts = urlsplit(reference.value)
     target = _resolve(root, origin, parts.path, base, directories=directories)
-    where = origin.relative_to(root).as_posix()
+    where = where or origin.relative_to(root).as_posix()
     if target is None:
         return f"{where}: missing {reference.kind} {reference.value}"
     fragment = unquote(parts.fragment)
+    if fragment and target.is_dir() and (target / "README.md").is_file():
+        target = target / "README.md"
     if fragment and target in ids and fragment not in ids[target]:
         return f"{where}: missing anchor in {reference.kind} {reference.value}"
     return None
 
 
-def broken_links(site: Path, base: str = "/") -> list[str]:
-    """Return every broken local reference of the built site under ``site``."""
+def broken_links(site: Path, base: str = "/", origin: str | None = None) -> list[str]:
+    """Return every broken local reference of the built site under ``site``.
+
+    ``origin`` is the site's own ``site_url``: absolute links under it are
+    checked like root-relative ones.
+    """
     site = site.resolve()
-    pages: dict[Path, _Page] = {}
-    for path in sorted(site.rglob("*.html")):
-        page = _Page()
-        page.feed(path.read_text(encoding="utf-8"))
-        pages[path] = page
+    pages = _site_pages(site)
     ids = {path: page.ids for path, page in pages.items()}
     found: list[tuple[Path, Reference]] = [
         (path, reference) for path, page in pages.items() for reference in page.references
@@ -204,23 +309,79 @@ def broken_links(site: Path, base: str = "/") -> list[str]:
     for stylesheet in sorted(site.rglob("*.css")):
         css = stylesheet.read_text(encoding="utf-8", errors="replace")
         found += [(stylesheet, reference) for reference in css_references(css)]
-    problems = [_check(site, origin, reference, base, ids) for origin, reference in found]
+    problems = []
+    for path, reference in found:
+        local = _on_site(reference.value, origin)
+        if local is not None:
+            where = path.relative_to(site).as_posix()
+            problem = _check(site, path, Reference(reference.kind, local), base, ids, where=where)
+            problems.append(problem and problem.replace(local, reference.value, 1))
+        elif not _is_external(reference.value):
+            problems.append(_check(site, path, reference, base, ids))
     return [problem for problem in problems if problem is not None]
 
 
-def broken_markdown_links(root: Path, files: list[Path]) -> list[str]:
-    """Return every broken relative link or image of the given Markdown files."""
+def _site_pages(site: Path) -> dict[Path, _Page]:
+    pages: dict[Path, _Page] = {}
+    for path in sorted(site.rglob("*.html")):
+        page = _Page()
+        page.feed(path.read_text(encoding="utf-8"))
+        pages[path] = page
+    return pages
+
+
+def broken_markdown_links(
+    root: Path,
+    files: list[Path],
+    site: Path | None = None,
+    base: str = "/",
+    origin: str | None = None,
+) -> list[str]:
+    """Return every broken local link or image of the given Markdown files.
+
+    Relative and root-relative links resolve in the repository under ``root``.
+    Links under ``origin`` (the docs ``site_url``) resolve in the built
+    ``site``, when one is given.
+    """
     root = root.resolve()
+    anchors: dict[Path, set[str]] = {}
+    site_ids: dict[Path, set[str]] | None = None
     problems = []
     for path in files:
-        origin = path.resolve()
-        for reference in markdown_references(origin.read_text(encoding="utf-8")):
-            if reference.value.startswith("/"):
+        source = path.resolve()
+        where = source.relative_to(root).as_posix()
+        for reference in markdown_references(source.read_text(encoding="utf-8")):
+            local = _on_site(reference.value, origin) if site is not None else None
+            if local is not None and site is not None:
+                if site_ids is None:
+                    site_ids = {
+                        page: item.ids for page, item in _site_pages(site.resolve()).items()
+                    }
+                problem = _check(
+                    site.resolve(),
+                    site.resolve() / "index.html",
+                    Reference(reference.kind, local),
+                    base,
+                    site_ids,
+                    where=where,
+                )
+                problems.append(problem and problem.replace(local, reference.value, 1))
                 continue
-            problem = _check(root, origin, reference, "/", {}, directories=True)
-            if problem is not None:
-                problems.append(problem)
-    return problems
+            if _is_external(reference.value):
+                continue
+            target = _markdown_target(root, source, reference.value)
+            if target is not None and target not in anchors:
+                anchors[target] = markdown_anchors(target.read_text(encoding="utf-8"))
+            problems.append(_check(root, source, reference, "/", anchors, directories=True))
+    return [problem for problem in problems if problem is not None]
+
+
+def _markdown_target(root: Path, source: Path, value: str) -> Path | None:
+    """The Markdown file whose anchors a link's fragment names, if any."""
+    target = _resolve(root, source, urlsplit(value).path, "/", directories=True)
+    if target is not None and target.is_dir():
+        target = target / "README.md"
+    return target if target is not None and target.suffix == ".md" and target.is_file() else None
 
 
 def repository_markdown(root: Path) -> list[Path]:
@@ -246,8 +407,9 @@ def main(argv: list[str] | None = None) -> int:
     base = arguments.base_path or base_path(ROOT / "zensical.toml")
     if not base.endswith("/"):
         base = f"{base}/"
-    problems = broken_links(arguments.site, base)
-    problems += broken_markdown_links(ROOT, repository_markdown(ROOT))
+    origin = site_url(ROOT / "zensical.toml")
+    problems = broken_links(arguments.site, base, origin)
+    problems += broken_markdown_links(ROOT, repository_markdown(ROOT), arguments.site, base, origin)
     for problem in problems:
         print(problem, file=sys.stderr)
     print(f"{len(problems)} broken local references.")

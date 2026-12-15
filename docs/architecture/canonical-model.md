@@ -14,7 +14,7 @@ explains what they mean.
 | --- | --- | --- |
 | Versioned | `schema_version: "2.0.0"` on every model | Stored records stay readable and migratable as the schema evolves. |
 | Strict | `extra="forbid"` | Typos and unknown fields fail loudly instead of being stored silently. |
-| Immutable | `frozen=True`, tuples for collections, `FrozenJson` for free-form values | A record never changes once it is built, so runs, stores, and plugins share it without copying. |
+| Immutable | `frozen=True`, tuples for collections, `FrozenJson` for free-form values | A record never changes once it is built, so runs, stores, and plugins can share it safely. |
 | Finite numbers | `allow_inf_nan=False` | JSON and databases cannot represent NaN or infinity faithfully. |
 | Aware timestamps | `AwareDatetime`, UTC by default | Records from different hosts and timezones order correctly. |
 | Identified | UUID `id` and `timestamp` on every top-level record | Records can be referenced, deduplicated, and upserted. |
